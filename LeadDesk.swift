@@ -833,6 +833,11 @@ private struct Editor:View {
                 Button("OK"){d.errorMessage=nil}
             }message:{Text(d.errorMessage ?? "")}
         }.interactiveDismissDisabled()
+        #if targetEnvironment(simulator)
+        .task {
+            if ProcessInfo.processInfo.arguments.contains("--edit"){await readyForCapture("Editor")}
+        }
+        #endif
     }
 }
 private struct Conflict:View {
@@ -1033,7 +1038,11 @@ private struct LibraryButton:View {
         }
         .sheet(isPresented:$presented){MailLibrary(initial:lead)}
         #if targetEnvironment(simulator)
-        .onAppear{if ProcessInfo.processInfo.arguments.contains("--templates"){presented=true}}
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("--tour") else{return}
+            await readyForCapture("Settings")
+            presented=true
+        }
         #endif
     }
 }
@@ -1247,31 +1256,49 @@ private struct MailLibrary:View {
             initialized=true
             french=UserDefaults.standard.bool(forKey:"mailFrench")
             setLead(initial)
-            #if targetEnvironment(simulator)
-            let args=ProcessInfo.processInfo.arguments
-            if args.contains("--draft"){
-                setLead(d.rows.first{$0.name=="Juniper Dental"})
-                draft.name="Émilie";draft.note="R&D + Montréal"
-                french=args.contains("--fr")
-                chosen=library.templates.first
-                if let letter=chosen?.letter(french){
-                    let text=draft.body(letter,french:french,person:d.person)
-                    let subject=draft.subject(letter)
-                    precondition(text.contains("Émilie") && text.contains(d.person) && subject.contains("Juniper Dental"))
-                    let url=draft.link(subject:subject,body:text)
-                    let items=url.flatMap{URLComponents(url:$0,resolvingAgainstBaseURL:false)?.queryItems}
-                    precondition(items?.count==2 && items?.last?.value==text.replacingOccurrences(of:"\n",with:"\r\n"))
-                    precondition(!Draft.valid("a@example.org\nBcc:b@example.org"))
-                    var blocked=d.book
-                    if var x=blocked.team[draft.id] {x["block"]="Yes";blocked.team[x.id]=x}
-                    precondition(draft.unavailable(blocked))
-                    copy(text,"message")
-                    precondition(UIPasteboard.general.hasStrings)
-                }
-                draft.note=""
-            }
-            if args.contains("--choose"){selecting=true}
-            #endif
         }
+        #if targetEnvironment(simulator)
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("--tour") else{return}
+            french=false
+            await readyForCapture("Templates")
+            selecting=true
+            await readyForCapture("Recipient")
+            setLead(d.rows.first{$0.name=="Juniper Dental"})
+            draft.name="Émilie"
+            chosen=library.templates.first
+            for isFrench in [false,true] {
+                french=isFrench
+                draft.note="R&D + Montréal"
+                guard let letter=chosen?.letter(french) else {fatalError("Missing test template")}
+                let text=draft.body(letter,french:french,person:d.person)
+                let subject=draft.subject(letter)
+                precondition(text.contains("Émilie") && text.contains(d.person) && subject.contains("Juniper Dental"))
+                let url=draft.link(subject:subject,body:text)
+                let items=url.flatMap{URLComponents(url:$0,resolvingAgainstBaseURL:false)?.queryItems}
+                precondition(items?.count==2 && items?.last?.value==text.replacingOccurrences(of:"\n",with:"\r\n"))
+                precondition(!Draft.valid("a@example.org\nBcc:b@example.org"))
+                var blocked=d.book
+                if var x=blocked.team[draft.id] {x["block"]="Yes";blocked.team[x.id]=x}
+                precondition(draft.unavailable(blocked))
+                copy(text,"message")
+                precondition(UIPasteboard.general.string==text)
+                draft.note=""
+                await readyForCapture(isFrench ? "French":"English")
+            }
+        }
+        #endif
     }
 }
+
+#if targetEnvironment(simulator)
+@MainActor private func readyForCapture(_ name:String) async {
+    let directory=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+    try? await Task.sleep(nanoseconds:2_000_000_000)
+    guard !Task.isCancelled else{return}
+    try! Data("Ready".utf8).write(to:directory.appendingPathComponent(name+".ready"))
+    while !Task.isCancelled && !FileManager.default.fileExists(atPath:directory.appendingPathComponent(name+".done").path) {
+        try? await Task.sleep(nanoseconds:200_000_000)
+    }
+}
+#endif

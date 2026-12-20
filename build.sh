@@ -58,19 +58,23 @@ for runtime in sorted(devices, reverse=True):
 test -n "$device"
 xcrun simctl bootstatus "$device" -b >sim.log || { tail -n 6 sim.log; exit 1; }
 xcrun simctl install "$device" Simulator/LeadDesk.app
-check_screen() {
+data=$(xcrun simctl get_app_container "$device" "$bundle" data)
+capture() {
     local name="$1"
-    shift
-    local pid
-    pid=$(xcrun simctl launch --terminate-running-process "$device" "$bundle" "$@" | awk 'END {print $NF}')
-    sleep 8
-    kill -0 "$pid"
-    xcrun simctl io "$device" screenshot "output/$name.png"
-    kill -0 "$pid"
+    for i in {1..100}; do
+        if test -f "$data/Documents/$name.ready"; then
+            echo "Verified $name is ready"
+            xcrun simctl io "$device" screenshot "output/$name.png"
+            touch "$data/Documents/$name.done"
+            return 0
+        fi
+        sleep 1
+    done
+    echo "::error::Did not reach $name"
+    xcrun simctl io "$device" screenshot "output/Missing-$name.png"
+    exit 1
 }
-check_screen Settings --demo 4
-check_screen Templates --demo 4 --templates
-check_screen English --demo 4 --templates --draft
-check_screen French --demo 4 --templates --draft --fr
-check_screen Recipient --demo 4 --templates --choose
-check_screen Editor --demo 1 --edit
+xcrun simctl launch --terminate-running-process "$device" "$bundle" --demo 4 --tour
+for screen in Settings Templates Recipient English French; do capture "$screen"; done
+xcrun simctl launch --terminate-running-process "$device" "$bundle" --demo 1 --edit
+capture Editor
