@@ -778,6 +778,7 @@ private struct Editor:View {
             Form{
                 Section("Business"){
                     field("Business name","name")
+                    field("Contact first name","contact")
                     if row.blocked { Label("Do not contact",systemImage:"hand.raised.fill").foregroundStyle(peach) }
                     else if mail != nil || phone != nil || website != nil {
                         HStack{
@@ -786,6 +787,7 @@ private struct Editor:View {
                             if let url=website {Link(destination:url){Label("Web",systemImage:"globe")}}
                         }.font(.subheadline.bold()).buttonStyle(.borderless).frame(minHeight:34)
                     }
+                    if !row.blocked && !row.archived { LibraryButton(lead:row) }
                     Picker("Priority",selection:bind("priority")){ForEach(Team.priorities,id:\.self){Text($0).tag($0)}}.pickerStyle(.segmented)
                     pick("Stage","stage",Team.stages)
                     pick("Owner","owner",Team.owners)
@@ -867,6 +869,7 @@ private struct SettingsView:View{
                 Image(systemName:"person.crop.circle.fill").font(.largeTitle).foregroundStyle(sea)
                 VStack(alignment:.leading){Text(d.person).font(.title2.bold());Text(Team.name).foregroundStyle(quiet)}
             }.card()
+            LibraryButton().card()
             VStack(alignment:.leading,spacing:12){
                 Text("Team sync").eyebrow()
                 Text(d.status).font(.headline)
@@ -884,7 +887,7 @@ private struct SettingsView:View{
             }.card()
             Button{d.show("Archive")}label:{Label("Archived leads",systemImage:"archivebox").card()}
             Button("Disconnect this iPhone"){leave=true}.foregroundStyle(peach).disabled(d.busy || !d.book.pending.isEmpty)
-            Text("Version 2.0 · Native iPhone").font(.caption).foregroundStyle(quiet)
+            Text("Version 2.1 · Native iPhone").font(.caption).foregroundStyle(quiet)
         }.confirmationDialog("Revoke this phone and remove its saved copy?",isPresented:$leave,titleVisibility:.visible){
             Button("Disconnect",role:.destructive){Task{await d.disconnect()}}
         }
@@ -927,3 +930,348 @@ extension Desk {
     }
 }
 #endif
+
+import UIKit
+
+private struct Letter:Decodable {
+    let title:String
+    let subject:String
+    let body:String
+}
+private struct Outreach:Decodable, Identifiable {
+    let id:String
+    let group:Int
+    let en:Letter
+    let fr:Letter
+    func letter(_ french:Bool)->Letter {french ? fr:en}
+}
+private struct Letters:Decodable {
+    let templates:[Outreach]
+    let addresses:[String:String]
+    let mailing:String
+    let website:String
+    static let shared:Letters = {
+        if let url=Bundle.main.url(forResource:"Mail",withExtension:"json"),
+           let data=try? Data(contentsOf:url), let result=try? JSONDecoder().decode(Letters.self,from:data) {return result}
+        #if targetEnvironment(simulator)
+        let names=[("First introduction","Premier contact"),("Website checkup","Bilan du site Web"),("Monthly support","Soutien mensuel"),("Email protection","Protection de la messagerie"),("Privacy review","Confidentialité"),("Team training","Formation de l’équipe"),("Follow-up","Suivi")]
+        let list=names.enumerated().map { i,pair in
+            Outreach(id:String(i),group:i,
+                en:Letter(title:pair.0,subject:"A question about your website",body:"We help small businesses decide what to fix first on their websites.\n\nWould a sample report be useful to your team?"),
+                fr:Letter(title:pair.1,subject:"Une question sur votre site Web",body:"Nous aidons les PME à déterminer quelles améliorations apporter en priorité à leur site Web.\n\nAimeriez-vous recevoir un exemple de rapport à partager avec votre équipe?"))
+        }
+        return Letters(templates:list,addresses:["Riley":"riley@example.org"],mailing:"123 Example St, Sample City",website:"example.org")
+        #else
+        return Letters(templates:[],addresses:[:],mailing:"",website:"")
+        #endif
+    }()
+}
+private struct Draft {
+    var id=""
+    var name=""
+    var company=""
+    var email=""
+    var note=""
+    var rev=""
+    init(_ x:Lead?=nil){
+        if let x=x {id=x.id;company=x.name;name=x["contact"];email=x["email"];rev=x.rev}
+    }
+    static func clean(_ s:String)->String {
+        s.components(separatedBy:.newlines).joined(separator:" ").trimmingCharacters(in:.whitespacesAndNewlines)
+    }
+    static func valid(_ email:String)->Bool {
+        email.range(of:"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$",options:.regularExpression) != nil
+    }
+    var address:String {Self.clean(email)}
+    func subject(_ text:Letter)->String{
+        let business=Self.clean(company)
+        return text.subject+(business.isEmpty ? "":" — "+business)
+    }
+    func body(_ text:Letter, french:Bool, person:String)->String{
+        let who=Self.clean(name)
+        let hello=(french ? "Bonjour":"Hi")+(who.isEmpty ? "":" "+who)+","
+        let catalog=Letters.shared
+        let signature=[french ? "Merci,":"Thanks,",person+" · "+Team.name,catalog.addresses[person] ?? "",catalog.website,catalog.mailing].filter{!$0.isEmpty}.joined(separator:"\n")
+        let stop=french ? "Pour ne plus recevoir de courriels de notre part, répondez « Désabonnement »." : "To stop receiving emails from us, reply “Unsubscribe”."
+        return [hello,note.trimmingCharacters(in:.whitespacesAndNewlines),text.body,signature,stop].filter{!$0.isEmpty}.joined(separator:"\n\n")
+    }
+    func link(subject:String,body:String)->URL?{
+        guard Self.valid(address) else {return nil}
+        let allowed=CharacterSet(charactersIn:"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        func escape(_ s:String)->String {s.addingPercentEncoding(withAllowedCharacters:allowed) ?? ""}
+        let recipient=escape(address).replacingOccurrences(of:"%40",with:"@")
+        let content=body.replacingOccurrences(of:"\n",with:"\r\n")
+        return URL(string:"mailto:"+recipient+"?subject="+escape(Self.clean(subject))+"&body="+escape(content))
+    }
+    func unavailable(_ book:Book)->Bool{
+        if !id.isEmpty && !rev.isEmpty {
+            guard let r=book.pending[id] ?? book.team[id],!r.blocked,!r.archived,r.rev==rev else{return true}
+            if let remote=book.team[id],remote.blocked || remote.archived {return true}
+        }
+        let key=address.lowercased()
+        if key.isEmpty{return false}
+        return [book.team,book.pending].contains { source in
+            source.values.contains { row in row.blocked && Self.clean(row["email"]).lowercased()==key }
+        }
+    }
+}
+private struct LibraryButton:View {
+    @State private var presented=false
+    var lead:Lead?=nil
+    init(lead:Lead?=nil){self.lead=lead}
+    var body:some View{
+        Button{presented=true}label:{
+            HStack(spacing:13){
+                Image(systemName:"envelope.open.fill").font(.title3).foregroundStyle(sea)
+                VStack(alignment:.leading,spacing:4){
+                    Text("Email templates").font(.headline).foregroundStyle(.white)
+                    Text("English  /  Français (Canada)").font(.caption).foregroundStyle(quiet)
+                }
+                Spacer()
+                Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(quiet)
+            }.contentShape(Rectangle())
+        }
+        .sheet(isPresented:$presented){MailLibrary(initial:lead)}
+        #if targetEnvironment(simulator)
+        .onAppear{if ProcessInfo.processInfo.arguments.contains("--templates"){presented=true}}
+        #endif
+    }
+}
+
+private struct MailLibrary:View {
+    @EnvironmentObject var d:Desk
+    @Environment(\.dismiss) var dismiss
+    @Environment(\.openURL) var openURL
+    @Environment(\.scenePhase) var scene
+    @State private var french=false
+    @State private var draft=Draft()
+    @State private var chosen:Outreach?
+    @State private var selecting=false
+    @State private var query=""
+    @State private var leadQuery=""
+    @State private var copied=""
+    @State private var copyID=UUID()
+    @State private var failed=false
+    @State private var initialized=false
+    var initial:Lead?
+    init(initial:Lead?){self.initial=initial}
+    let library=Letters.shared
+    var groups:[String]{
+        french ? ["Premier contact","Site Web","Suivi mensuel","Courriel et accès","Applications et confidentialité","Préparation de l’équipe","Relances"] : ["Introductions","Website security","Monthly plans","Email & access","Apps & privacy","Team readiness","Follow-ups"]
+    }
+    func setLead(_ r:Lead?){
+        draft=Draft(r)
+        let l=r?["language"].lowercased() ?? ""
+        if ["fr","fr-ca","french","français"].contains(l) {french=true}
+        if ["en","english","anglais"].contains(l) {french=false}
+        selecting=false;leadQuery="";copied=""
+    }
+    func copy(_ text:String,_ label:String){
+        UIPasteboard.general.string=text
+        copied=label
+        let tag=UUID();copyID=tag
+        UIAccessibility.post(notification:.announcement,argument:french ? "Copié":"Copied")
+        DispatchQueue.main.asyncAfter(deadline:.now()+1.6){if copyID==tag {copied=""}}
+    }
+    var top:some View {
+        VStack(spacing:12){
+            HStack{
+                if selecting || chosen != nil {
+                    Button{
+                        if selecting {selecting=false;leadQuery=""} else {chosen=nil}
+                        copied=""
+                    }label:{Image(systemName:"chevron.left").frame(width:32,height:44)}
+                    .accessibilityLabel(french ? "Retour":"Back")
+                }
+                Text(selecting ? (french ? "Destinataire":"Choose a lead"):(french ? "Modèles de courriel":"Email templates")).font(.title3.bold()).lineLimit(1).minimumScaleFactor(0.78)
+                Spacer()
+                Button(french ? "Fermer":"Done"){dismiss()}.font(.headline).frame(minHeight:44)
+            }
+            if !selecting {
+                Picker("Language",selection:$french){
+                    Text("English").tag(false)
+                    Text("Français (Canada)").tag(true)
+                }.pickerStyle(.segmented).onChange(of:french){value in
+                    copied=""
+                    UserDefaults.standard.set(value,forKey:"mailFrench")
+                }
+            }
+        }.padding(.horizontal,18).padding(.vertical,10)
+    }
+    func searchBox(_ title:String,_ binding:Binding<String>)->some View{
+        HStack{
+            Image(systemName:"magnifyingglass").foregroundStyle(quiet)
+            TextField(title,text:binding).autocorrectionDisabled()
+            if !binding.wrappedValue.isEmpty {Button{binding.wrappedValue=""}label:{Image(systemName:"xmark.circle.fill")}}
+        }.padding(13).background(panel,in:RoundedRectangle(cornerRadius:15))
+    }
+    var recipient:some View{
+        HStack{
+            Button{selecting=true}label:{
+                HStack{
+                    Image(systemName:"person.crop.circle.badge.plus").foregroundStyle(sea).font(.title2)
+                    VStack(alignment:.leading,spacing:3){
+                        Text(draft.company.isEmpty ? (french ? "Choisir un client potentiel":"Choose a lead"):draft.company).font(.subheadline.bold()).lineLimit(1)
+                        Text(draft.address.isEmpty ? (french ? "Remplissage automatique":"Fill in contact details"):draft.address).font(.caption).foregroundStyle(quiet).lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName:"chevron.right").font(.caption).foregroundStyle(quiet)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if !draft.id.isEmpty || !draft.email.isEmpty || !draft.company.isEmpty {
+                Button{setLead(nil)}label:{Image(systemName:"xmark.circle.fill").frame(width:33,height:44)}.accessibilityLabel(french ? "Effacer":"Clear recipient")
+            }
+        }
+    }
+    var directory:some View {
+        let q=leadQuery.trimmingCharacters(in:.whitespacesAndNewlines)
+        let leads=d.rows.filter{x in
+            !x.blocked && (q.isEmpty || [x.name,x["town"],x["email"],x["contact"]].contains{$0.localizedCaseInsensitiveContains(q)})
+        }.sorted{$0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending}
+        return VStack(spacing:12){
+            searchBox(french ? "Nom, entreprise ou courriel":"Name, company or email",$leadQuery).padding(.horizontal,18)
+            List{
+                Button(french ? "Saisir les coordonnées":"Enter details manually"){setLead(nil)}.listRowBackground(panel)
+                if leads.isEmpty {Text(french ? "Aucun résultat":"No matches").listRowBackground(ink)}
+                ForEach(leads){x in
+                    Button{setLead(x)}label:{
+                        VStack(alignment:.leading,spacing:5){
+                            Text(x.name).font(.headline)
+                            Text([x["contact"],x["town"],x["email"]].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(quiet)
+                        }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,6).contentShape(Rectangle())
+                    }.buttonStyle(.plain).listRowBackground(ink)
+                }
+            }.listStyle(.plain).scrollContentBackground(.hidden).scrollDismissesKeyboard(.immediately)
+        }
+    }
+    var list:some View{
+        let q=query.trimmingCharacters(in:.whitespacesAndNewlines)
+        let matches=library.templates.filter{x in
+            q.isEmpty || [x.en.title,x.fr.title,x.en.subject,x.fr.subject,x.en.body,x.fr.body].contains{$0.localizedCaseInsensitiveContains(q)}
+        }
+        return ScrollView{
+            LazyVStack(alignment:.leading,spacing:16){
+                recipient.card()
+                searchBox(french ? "Rechercher un modèle":"Search templates",$query)
+                if matches.isEmpty { Text(french ? "Aucun modèle trouvé":"No matching templates").foregroundStyle(quiet) }
+                ForEach(groups.indices,id:\.self){index in
+                    let subset=matches.filter{$0.group==index}
+                    if !subset.isEmpty {
+                        Text(groups[index]).eyebrow().padding(.top,4)
+                        VStack(spacing:0){
+                            ForEach(subset){item in
+                                Button{chosen=item;copied=""}label:{
+                                    HStack{
+                                        VStack(alignment:.leading,spacing:5){
+                                            Text(item.letter(french).title).font(.headline)
+                                            Text(item.letter(french).subject).font(.subheadline).foregroundStyle(quiet).lineLimit(2)
+                                        }.multilineTextAlignment(.leading)
+                                        Spacer()
+                                        Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(sea)
+                                    }.padding(16).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                if item.id != subset.last?.id{Divider().padding(.leading,16)}
+                            }
+                        }.background(panel,in:RoundedRectangle(cornerRadius:19))
+                    }
+                }
+            }.padding(18)
+        }.scrollDismissesKeyboard(.immediately)
+    }
+    func copyButton(_ value:String,_ name:String,_ key:String)->some View{
+        Button{copy(value,key)}label:{
+            Label(copied==key ? (french ? "Copié":"Copied"):name,systemImage:copied==key ? "checkmark.circle.fill":"doc.on.doc")
+                .font(.footnote.bold()).frame(minHeight:44)
+        }
+    }
+    func compose(_ item:Outreach)->some View{
+        let letter=item.letter(french)
+        let subject=draft.subject(letter)
+        let body=draft.body(letter,french:french,person:d.person)
+        let link=draft.link(subject:subject,body:body)
+        let unavailable=draft.unavailable(d.book)
+        let all=(french ? "Objet : ":"Subject: ")+subject+"\n\n"+body
+        return VStack(spacing:0){
+            ScrollView{
+                VStack(alignment:.leading,spacing:15){
+                    Text(letter.title).font(.title2.bold())
+                    VStack(alignment:.leading,spacing:11){
+                        recipient
+                        Divider()
+                        TextField(french ? "Prénom (facultatif)":"First name (optional)",text:$draft.name).textContentType(.givenName).textInputAutocapitalization(.words)
+                        Divider()
+                        TextField(french ? "Entreprise (facultatif)":"Company (optional)",text:$draft.company).textContentType(.organizationName)
+                        Divider()
+                        TextField(french ? "Adresse courriel":"Recipient email",text:$draft.email).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Divider()
+                        TextField(french ? "Mot personnalisé (facultatif)":"Personal opening (optional)",text:$draft.note,axis:.vertical).lineLimit(1...4)
+                    }.card()
+                    if unavailable {
+                        Label(french ? "Fiche modifiée ou contact bloqué. Vérifiez la fiche et choisissez le destinataire à nouveau.":"Lead changed or contact is blocked. Review the lead and reselect the recipient.",systemImage:"hand.raised.fill").foregroundStyle(peach)
+                    } else {
+                        VStack(alignment:.leading,spacing:7){
+                            HStack{Text(french ? "Objet":"Subject").eyebrow();Spacer();copyButton(subject,french ? "Copier":"Copy","subject")}
+                            Text(subject).font(.headline).textSelection(.enabled)
+                            Divider().padding(.top,8)
+                            HStack{Text("Message").eyebrow();Spacer();copyButton(body,french ? "Copier":"Copy","message")}
+                            Text(body).font(.body).lineSpacing(3).textSelection(.enabled)
+                        }.card()
+                        Text(french ? "Vérifiez le consentement, le destinataire et le compte d’envoi avant d’envoyer le courriel.":"Check consent, the recipient and your sending account before sending.").font(.footnote).foregroundStyle(quiet)
+                    }
+                }.padding(18)
+            }.scrollDismissesKeyboard(.immediately)
+            if !unavailable {
+                Divider()
+                if link==nil {Text(french ? "Ajoutez une adresse valide pour ouvrir un brouillon.":"Enter a valid email to open a draft.").font(.caption).foregroundStyle(quiet).padding(.top,7)}
+                HStack(spacing:14){
+                    copyButton(all,french ? "Tout copier":"Copy all","all")
+                    Button{
+                        if let link=link {openURL(link){ok in if !ok {failed=true}}}
+                    }label:{Label(french ? "Réviser":"Review email",systemImage:"envelope").primaryButton()}
+                    .disabled(link==nil).opacity(link==nil ? 0.5:1)
+                }.padding(.horizontal,18).padding(.vertical,10)
+            }
+        }
+    }
+    var body:some View{
+        VStack(spacing:0){
+            top
+            if selecting {directory} else if let item=chosen {compose(item)} else {list}
+        }
+        .background(ink.ignoresSafeArea()).tint(sea).preferredColorScheme(.dark)
+        .overlay{if d.locked || scene != .active {Shield()}}
+        .alert(french ? "Impossible d’ouvrir le courriel":"Mail app unavailable",isPresented:$failed){Button("OK"){}}
+        message:{Text(french ? "Copiez l’objet et le message dans votre application de courriel.":"Copy the subject and message into your email app.")}
+        .onAppear{
+            guard !initialized else{return}
+            initialized=true
+            french=UserDefaults.standard.bool(forKey:"mailFrench")
+            setLead(initial)
+            #if targetEnvironment(simulator)
+            let args=ProcessInfo.processInfo.arguments
+            if args.contains("--draft"){
+                setLead(d.rows.first{$0.name=="Juniper Dental"})
+                draft.name="Émilie";draft.note="R&D + Montréal"
+                french=args.contains("--fr")
+                chosen=library.templates.first
+                if let letter=chosen?.letter(french){
+                    let text=draft.body(letter,french:french,person:d.person)
+                    let subject=draft.subject(letter)
+                    precondition(text.contains("Émilie") && text.contains(d.person) && subject.contains("Juniper Dental"))
+                    let url=draft.link(subject:subject,body:text)
+                    let items=url.flatMap{URLComponents(url:$0,resolvingAgainstBaseURL:false)?.queryItems}
+                    precondition(items?.count==2 && items?.last?.value==text.replacingOccurrences(of:"\n",with:"\r\n"))
+                    precondition(!Draft.valid("a@example.org\nBcc:b@example.org"))
+                    var blocked=d.book
+                    if var x=blocked.team[draft.id] {x["block"]="Yes";blocked.team[x.id]=x}
+                    precondition(draft.unavailable(blocked))
+                    copy(text,"message")
+                    precondition(UIPasteboard.general.hasStrings)
+                }
+                draft.note=""
+            }
+            if args.contains("--choose"){selecting=true}
+            #endif
+        }
+    }
+}

@@ -21,8 +21,8 @@ metadata = {
     'CFBundleDisplayName': 'Live Leads',
     'CFBundlePackageType': 'APPL',
     'CFBundleInfoDictionaryVersion': '6.0',
-    'CFBundleVersion': '4',
-    'CFBundleShortVersionString': '2.0',
+    'CFBundleVersion': '5',
+    'CFBundleShortVersionString': '2.1',
     'MinimumOSVersion': '16.0',
     'CFBundleSupportedPlatforms': [platform],
     'UIDeviceFamily': [1],
@@ -68,10 +68,9 @@ check_screen() {
     xcrun simctl io "$device" screenshot "output/$name.png"
     kill -0 "$pid"
 }
-check_screen Pair
-check_screen Dashboard --demo 0
-check_screen Leads --demo 1
-check_screen Regions --demo 2
-check_screen Pipeline --demo 3
 check_screen Settings --demo 4
+check_screen Templates --demo 4 --templates
+check_screen English --demo 4 --templates --draft
+check_screen French --demo 4 --templates --draft --fr
+check_screen Recipient --demo 4 --templates --choose
 check_screen Editor --demo 1 --edit
