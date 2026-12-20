@@ -1670,9 +1670,7 @@ private struct JobEditor:View {
             if client.blocked {Text("Sharing disabled for this contact.").foregroundStyle(peach)}
             else if !shared {Text("Reopen this client to review the latest changes.").foregroundStyle(peach)}
             else if doc != "Report" && job.amount==nil {Text("Add the service fee above first.").foregroundStyle(quiet)}
-            NavigationLink(isActive:$export){
-                DocumentDesk(client:client,job:job,kind:doc)
-            }label:{Label("Preview, sign & share PDF",systemImage:"doc.richtext").foregroundStyle(sea)}
+            Button{export=true}label:{Label("Preview, sign & share PDF",systemImage:"doc.richtext").foregroundStyle(sea)}
             .disabled(!canExport)
         }header:{Text("Documents")}footer:{Text("PDFs use the current form. Save the job separately to sync your work.")}
         .listRowBackground(panel)
@@ -1690,6 +1688,7 @@ private struct JobEditor:View {
                         }
                 }
             }.scrollContentBackground(.hidden).background(ink).scrollDismissesKeyboard(.interactively)
+            .navigationDestination(isPresented:$export){DocumentDesk(client:client,job:job,kind:doc)}
             .navigationTitle(ticket.isNew ? "New job":"Job details").navigationBarTitleDisplayMode(.inline)
             .toolbar{
                 ToolbarItem(placement:.cancellationAction){Button("Cancel"){if job==ticket.job{dismiss()}else{confirmCancel=true}}}
@@ -1747,7 +1746,7 @@ private struct PDFItem:Transferable {
     let bytes:Data
     let name:String
     static var transferRepresentation:some TransferRepresentation {
-        DataRepresentation(exportedContentType:.pdf){item in item.bytes}.suggestedFileName{$0.name}
+        DataRepresentation(exportedContentType:.pdf){item in item.bytes}
     }
 }
 private struct DocumentDesk:View {
@@ -1897,6 +1896,12 @@ private struct JobPDF {
 }
 
 private enum LocalReview {
+    static func coverage(_ total:String,_ enabled:String)->String? {
+        guard total.count<=8,enabled.count<=8,let count=Int(total),let using=Int(enabled),
+              count>0,using>=0,using<=count else{return nil}
+        let pct=String(format:"%.2f",100*Double(using)/Double(count))
+        return "MFA coverage  ·  \(pct)%\n\(using) of \(count) active accounts with MFA enabled.\n\(count-using) without MFA enabled.\nBased on client-supplied totals. Enforcement was not verified."
+    }
     static func email(_ input:String)->String? {
         guard input.utf8.count<=8192 else{return nil}
         let flat=input.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
@@ -1946,11 +1951,14 @@ private struct FieldTools:View {
     @State private var backup=Date().addingTimeInterval(-86400)
     @State private var target=24
     @State private var incident=Date()
+    @State private var total=""
+    @State private var enabled=""
     var body:some View {
         VStack(alignment:.leading,spacing:15){
             Label("Runs on this iPhone",systemImage:"iphone").eyebrow()
-            Picker("Tool",selection:$tool){Text("Email").tag(0);Text("Backup").tag(1);Text("Incident").tag(2)}.pickerStyle(.segmented)
+            Picker("Tool",selection:$tool){Text("Email").tag(0);Text("Backup").tag(1);Text("Incident").tag(2);Text("MFA").tag(3)}.pickerStyle(.segmented)
             if tool==0 {email}
+            else if tool==3 {accounts}
             else if tool==1 {
                 Text("Backup timing").font(.title2.bold())
                 Text("Use the last successful backup time from the client’s records.").foregroundStyle(quiet)
@@ -1974,6 +1982,21 @@ private struct FieldTools:View {
         .onChange(of:tool){_ in result="";header="";invalid=false}
         .onChange(of:backup){_ in result=""}.onChange(of:target){_ in result=""}.onChange(of:incident){_ in result=""}
         .onDisappear{header="";result="";invalid=false}
+    }
+    private var accounts:some View {
+        Group{
+            Text("MFA coverage").font(.title2.bold())
+            Text("Use totals from the same Microsoft 365 or Google Workspace report. No sign-in or account names needed.").foregroundStyle(quiet)
+            TextField("Active accounts",text:$total).keyboardType(.numberPad).textFieldStyle(.roundedBorder)
+                .onChange(of:total){_ in result="";invalid=false}
+            TextField("Accounts with MFA enabled",text:$enabled).keyboardType(.numberPad).textFieldStyle(.roundedBorder)
+                .onChange(of:enabled){_ in result="";invalid=false}
+            Button{
+                let report=LocalReview.coverage(total,enabled)
+                invalid=report==nil;result=report ?? ""
+            }label:{Text("Calculate coverage").primaryButton()}
+            if invalid{Text("Use whole numbers. Enabled accounts cannot exceed the active total.").foregroundStyle(peach)}
+        }
     }
     private var email:some View {
         Group {
@@ -2007,6 +2030,8 @@ private func testWork(_ client:Lead)->Lead {
     precondition(LocalReview.email("Authentication-Results: mx.example; spf=fail\nFrom: example")==nil)
     precondition(LocalReview.backup(Date().addingTimeInterval(-36000),1).contains("Outside"))
     precondition(LocalReview.plan(Date()).contains("recovery"))
+    precondition(LocalReview.coverage("40","35")?.contains("87.50%")==true)
+    precondition(LocalReview.coverage("0","0")==nil && LocalReview.coverage("1","2")==nil)
     job.findings=String(repeating:"Test document line. \n",count:100)
     for kind in ["Report","Invoice","Proposal"]{
         let data=JobPDF(client:client,job:job,kind:kind,stamp:Date(),signer:"Example",strokes:[[.zero,CGPoint(x:1,y:1)]]).render()
