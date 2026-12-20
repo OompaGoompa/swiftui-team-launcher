@@ -1,0 +1,22 @@
+name: iPhone launcher
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash build.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Live-Leads-iPhone
+          path: output/
+          retention-days: 2
