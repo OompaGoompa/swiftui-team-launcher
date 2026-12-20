@@ -10,7 +10,7 @@ build_app() {
     mkdir -p "$app"
     xcrun --sdk "$sdk" swiftc -parse-as-library -swift-version 5 -O \
         -target "$target" -sdk "$sdk_path" -module-name LeadDesk \
-        LeadDesk.swift -o "$app/LeadDesk" 2> diagnostics.txt || { head -100 diagnostics.txt; cp diagnostics.txt output/; exit 1; }
+        LeadDesk.swift -lz -o "$app/LeadDesk" 2> diagnostics.txt || { head -100 diagnostics.txt; cp diagnostics.txt output/; exit 1; }
     python3 - "$app" "$platform" "$bundle" <<'PY'
 import pathlib, plistlib, sys
 app, platform, bundle = sys.argv[1:]
@@ -21,8 +21,8 @@ metadata = {
     'CFBundleDisplayName': 'Live Leads',
     'CFBundlePackageType': 'APPL',
     'CFBundleInfoDictionaryVersion': '6.0',
-    'CFBundleVersion': '7',
-    'CFBundleShortVersionString': '3.0',
+    'CFBundleVersion': '8',
+    'CFBundleShortVersionString': '4.0',
     'MinimumOSVersion': '16.0',
     'CFBundleSupportedPlatforms': [platform],
     'UIDeviceFamily': [1],
@@ -75,7 +75,9 @@ capture() {
     exit 1
 }
 xcrun simctl launch --terminate-running-process "$device" "$bundle" --demo 3 --work
-for screen in Jobs Tools Job Document; do capture "$screen"; done
+for screen in Jobs Tools Job Document Handoff; do capture "$screen"; done
+xcrun simctl launch --terminate-running-process "$device" "$bundle" --demo 3 --review
+capture Assessment
 xcrun simctl launch --terminate-running-process "$device" "$bundle" --demo 4 --tour
 for screen in Settings Templates Recipient English French; do capture "$screen"; done
 xcrun simctl launch --terminate-running-process "$device" "$bundle" --demo 1 --edit

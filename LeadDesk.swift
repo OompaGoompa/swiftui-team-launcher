@@ -920,7 +920,7 @@ private struct SettingsView:View{
             }.card()
             Button{d.show("Archive")}label:{Label("Archived leads",systemImage:"archivebox").card()}
             Button("Disconnect this iPhone"){leave=true}.foregroundStyle(peach).disabled(d.busy || !d.book.pending.isEmpty)
-            Text("Version 3.0 · Native iPhone").font(.caption).foregroundStyle(quiet)
+            Text("Version 4.0 · Native iPhone").font(.caption).foregroundStyle(quiet)
         }.confirmationDialog("Revoke this phone and remove its saved copy?",isPresented:$leave,titleVisibility:.visible){
             Button("Disconnect",role:.destructive){Task{await d.disconnect()}}
         }
@@ -1358,6 +1358,8 @@ private struct Job:Codable,Identifiable,Equatable {
     var fee=""
     var tax=""
     var terms=""
+    var envelopeID:String?
+    var envelopeState:String?
     var created=Date()
     var number:String {String(id.prefix(8)).uppercased()}
     var active:Bool {state != "Done" && state != "Cancelled"}
@@ -1468,7 +1470,7 @@ private struct WorkDesk:View {
                 Picker("Workspace",selection:$mode){
                     Text("Jobs").tag(0);Text("Clients").tag(1);Text("Tools").tag(2)
                 }.pickerStyle(.segmented)
-                if mode==2 {FieldTools()}
+                if mode==2 {AssessMenu();FieldTools()}
                 else {
                     if let client=selected,mode==0 {
                         Button{selectedClient=""}label:{
@@ -1499,6 +1501,7 @@ private struct WorkDesk:View {
         }
         #if targetEnvironment(simulator)
         .task {
+            if ProcessInfo.processInfo.arguments.contains("--review"){mode=2;return}
             guard ProcessInfo.processInfo.arguments.contains("--work") else{return}
             await readyForCapture("Jobs")
             mode=2
@@ -1590,6 +1593,14 @@ private struct JobEditor:View {
     @State private var remove=false
     @State private var doc="Report"
     @State private var export=false
+    @State private var review=false
+    private var suggestedCheck:CheckKind {
+        let title=job.title.lowercased()
+        if title.contains("insurance"){return .readiness}
+        if title.contains("microsoft"){return .microsoft}
+        if title.contains("google"){return .google}
+        return .email
+    }
     @State private var failure=""
     @State private var chosen=""
     @State private var reset=false
@@ -1636,6 +1647,18 @@ private struct JobEditor:View {
     }
     @ViewBuilder private var progress:some View {
         Section{
+            Button{review=true}label:{
+                HStack{
+                    Image(systemName:"shield.lefthalf.filled").foregroundStyle(sea)
+                    VStack(alignment:.leading,spacing:4){
+                        Text("Security Tools").font(.headline).foregroundStyle(sea)
+                        Text("Import a report or review insurance evidence").font(.caption).foregroundStyle(quiet)
+                    }
+                    Spacer();Image(systemName:"chevron.right")
+                }.padding(.vertical,4)
+            }
+        }.listRowBackground(panel)
+        Section{
             ForEach(job.tasks.indices,id:\.self){i in
                 let done=job.checked.contains(i)
                 Button{
@@ -1674,6 +1697,14 @@ private struct JobEditor:View {
             .disabled(!canExport)
         }header:{Text("Documents")}footer:{Text("PDFs use the current form. Save the job separately to sync your work.")}
         .listRowBackground(panel)
+        Section{
+            TextField("Envelope ID (optional)",text:Binding(get:{job.envelopeID ?? ""},set:{job.envelopeID=String($0.prefix(64))}))
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+            Picker("Status",selection:Binding(get:{job.envelopeState ?? "Untracked"},set:{job.envelopeState=$0})){
+                ForEach(["Untracked","Draft","Sent","Completed","Declined","Voided"],id:\.self){Text($0).tag($0)}
+            }
+        }header:{Text("DocuSign · manual tracking")}footer:{Text("Verify the status in DocuSign. Save to share this note with your team. Never paste a signing link.")}
+        .listRowBackground(panel)
     }
     var body:some View {
         NavigationStack{
@@ -1689,6 +1720,11 @@ private struct JobEditor:View {
                 }
             }.scrollContentBackground(.hidden).background(ink).scrollDismissesKeyboard(.interactively)
             .navigationDestination(isPresented:$export){DocumentDesk(client:client,job:job,kind:doc)}
+            .navigationDestination(isPresented:$review){
+                AssessScreen(kind:suggestedCheck,attach:{summary in
+                    if !job.findings.contains(summary){job.findings += (job.findings.isEmpty ? "":"\n\n")+summary}
+                })
+            }
             .navigationTitle(ticket.isNew ? "New job":"Job details").navigationBarTitleDisplayMode(.inline)
             .toolbar{
                 ToolbarItem(placement:.cancellationAction){Button("Cancel"){if job==ticket.job{dismiss()}else{confirmCancel=true}}}
@@ -1749,6 +1785,61 @@ private struct PDFItem:Transferable {
         DataRepresentation(exportedContentType:.pdf){item in item.bytes}
     }
 }
+private struct ExportPDF:FileDocument {
+    static var readableContentTypes:[UTType]{[.pdf]}
+    var data:Data
+    init(_ data:Data){self.data=data}
+    init(configuration:ReadConfiguration)throws{guard let bytes=configuration.file.regularFileContents else{throw Failure("Missing PDF.")};data=bytes}
+    func fileWrapper(configuration:WriteConfiguration)throws->FileWrapper{FileWrapper(regularFileWithContents:data)}
+}
+private struct Handoff:View {
+    var data:Data
+    var name:String
+    var client:Lead
+    @State private var saving=false
+    @State private var saved=false
+    @State private var error=false
+    var body:some View {
+        ScrollView{
+            VStack(alignment:.leading,spacing:20){
+                Label("DocuSign",systemImage:"signature").font(.largeTitle.bold()).foregroundStyle(sea)
+                Text("Save the reviewed PDF, then attach it in DocuSign. No document or recipient is sent automatically.").foregroundStyle(quiet)
+                VStack(alignment:.leading,spacing:14){
+                    Text("1   Export PDF").font(.headline)
+                    Text(name+".pdf").font(.callout.monospaced()).foregroundStyle(quiet)
+                    Button{saving=true}label:{Label(saved ? "Save another copy":"Save to Files",systemImage:"square.and.arrow.down").primaryButton()}
+                    if saved{Label("Saved to Files",systemImage:"checkmark.circle.fill").foregroundStyle(sea)}
+                }.card()
+                VStack(alignment:.leading,spacing:12){
+                    Text("2   Confirm the signer").font(.headline)
+                    Text(client.name).bold()
+                    if !client["contact"].isEmpty{Text(client["contact"])}
+                    if Draft.valid(client["email"]) {Text(client["email"]).textSelection(.enabled).foregroundStyle(sea)}
+                    Text("Verify the signer and their email before sending.").font(.footnote).foregroundStyle(quiet)
+                }.card()
+                VStack(alignment:.leading,spacing:14){
+                    Text("3   Request signatures").font(.headline)
+                    Text("In DocuSign, create an envelope, attach the saved PDF, add recipients and position the signing fields. Review before sending. Record the envelope ID in the job.").foregroundStyle(quiet)
+                    if let url=URL(string:"https://apps.docusign.com/send"){
+                        Link(destination:url){Label("Open DocuSign",systemImage:"arrow.up.right.square").primaryButton()}
+                    }
+                }.card()
+            }.padding(18)
+        }.background(ink).navigationBarTitleDisplayMode(.inline)
+        .fileExporter(isPresented:$saving,document:ExportPDF(data),contentType:.pdf,defaultFilename:name){result in
+            switch result{case .success:saved=true;case .failure:error=true}
+        }
+        .alert("The PDF wasn’t saved",isPresented:$error){Button("OK"){error=false}}
+        #if targetEnvironment(simulator)
+        .task {
+            if ProcessInfo.processInfo.arguments.contains("--work"){
+                precondition(PDFDocument(data:data) != nil)
+                await readyForCapture("Handoff")
+            }
+        }
+        #endif
+    }
+}
 private struct DocumentDesk:View {
     @EnvironmentObject var d:Desk
     let client:Lead
@@ -1761,6 +1852,7 @@ private struct DocumentDesk:View {
     @State private var signed=false
     @State private var stamp=Date()
     @State private var renderingID=UUID()
+    @State private var handoff=false
     private var allowed:Bool {
         let live=d.book.pending[client.id] ?? d.book.team[client.id]
         return live?.rev==client.rev && live?.blocked==false && d.connected && !d.locked
@@ -1798,16 +1890,22 @@ private struct DocumentDesk:View {
                     ShareLink(item:PDFItem(bytes:bytes,name:kind+"-"+job.number+".pdf"),preview:SharePreview(kind+" · "+job.number)){
                         Label("Save or share",systemImage:"square.and.arrow.up").font(.subheadline.bold())
                     }.buttonStyle(.borderedProminent).foregroundStyle(ink)
-                }.padding(.bottom,10)
+                }
+                Button{handoff=true}label:{Label("Prepare for DocuSign",systemImage:"doc.badge.arrow.up").font(.subheadline.bold()).foregroundStyle(sea)}.padding(.bottom,10)
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(ink)
         .navigationTitle(kind+" · "+job.number).navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented:$handoff){
+            if allowed {Handoff(data:bytes,name:kind+"-"+job.number,client:client)}
+            else{Text("Reopen the client to verify sharing permission.")}
+        }
         .onAppear{if bytes.isEmpty{render(false)}}
         #if targetEnvironment(simulator)
         .task {
             if ProcessInfo.processInfo.arguments.contains("--work"){
                 precondition(PDFDocument(data:bytes)?.pageCount ?? 0 > 0)
                 await readyForCapture("Document")
+                handoff=true
             }
         }
         #endif
@@ -2017,6 +2115,7 @@ private struct FieldTools:View {
 }
 #if targetEnvironment(simulator)
 private func testWork(_ client:Lead)->Lead {
+    testEvidence()
     var job=Job(owner:Team.owners[0])
     job.start=Date().addingTimeInterval(5400)
     job.state="In progress";job.checked=[0];job.scope="Review the team’s access process."
@@ -2044,12 +2143,355 @@ private func testWork(_ client:Lead)->Lead {
 }
 #endif
 
+import zlib
+private enum CheckKind:Int, CaseIterable, Identifiable {
+    case email, microsoft, google, readiness
+    var id:Int {rawValue}
+    var name:String {["Email Shield","Microsoft 365","Google Workspace","Insurance readiness"][rawValue]}
+    var icon:String {["envelope.fill","person.badge.key.fill","person.2.fill","checklist"][rawValue]}
+    var detail:String {["DMARC aggregate report","MFA registration","Two-step verification","Evidence & next steps"][rawValue]}
+    var help:String {[
+        "Open one DMARC aggregate XML report or a gzip file (.xml.gz). Unpack ZIP archives in Files first. Results describe the supplied message counts only.",
+        "Use the Microsoft user registration details CSV. Include one row per account and a column named isMfaRegistered or MFA registered. Registration does not confirm enforcement.",
+        "Use one row per account with is_2sv_enrolled and, if available, is_2sv_enforced. English 2-Step Verification column names are accepted. Enrollment and enforcement are counted separately.",
+        "Mark the evidence you reviewed. Use the insurer’s own questions for final responses. This checklist measures documentation progress only."
+    ][rawValue]}
+}
+private struct Assessment {
+    let title:String
+    let lines:[String]
+    var summary:String {([title+"  ·  "+Team.stamp()]+lines).joined(separator:"\n")}
+}
+private enum Evidence {
+    static let fields=["Multi-factor authentication","Backup and restore records","Device protection","Update process","Access reviews","Incident response plan","Staff training","Vendor oversight"]
+    static let states=["Unreviewed","Documented","Missing","Not applicable"]
+    static func calculate(_ choices:[Int])->Assessment {
+        let total=choices.filter{$0 != 3}.count
+        let done=choices.filter{$0==1}.count
+        var lines=[total==0 ? "No applicable items selected.":"\(done) of \(total) applicable items documented."]
+        for (i,name) in states.enumerated(){
+            let list=fields.indices.filter{choices[$0]==i}.map{fields[$0]}
+            if !list.isEmpty {lines.append(name+": "+list.joined(separator:", ")+".")}
+        }
+        lines.append("Documentation review only. Confirm requirements with the insurer.")
+        return Assessment(title:CheckKind.readiness.name,lines:lines)
+    }
+    static func load(_ url:URL,for kind:CheckKind)throws->Assessment {
+        let access=url.startAccessingSecurityScopedResource()
+        defer{if access{url.stopAccessingSecurityScopedResource()}}
+        let file=try FileHandle(forReadingFrom:url)
+        defer{try? file.close()}
+        guard let data=try file.read(upToCount:4_194_305),data.count<=4_194_304,!data.isEmpty else{throw Failure("Choose a nonempty file up to 4 MB.")}
+        return try review(data,for:kind)
+    }
+    static func review(_ data:Data,for kind:CheckKind)throws->Assessment {
+        let raw=data.starts(with:[0x1f,0x8b]) ? try expand(data):data
+        guard let str=String(data:raw,encoding:.utf8),!str.contains("\0") else{throw Failure("Use UTF-8 CSV or XML. Extract ZIP files in Files first.")}
+        let input=str.hasPrefix("\u{feff}") ? String(str.dropFirst()):str
+        if kind == .email {return try Aggregate().decode(input)}
+        guard kind == .microsoft || kind == .google else{throw Failure("Select a report type.")}
+        return try accountReport(input,for:kind)
+    }
+    static func expand(_ data:Data)throws->Data {
+        var stream=z_stream()
+        let error=Failure("Use a valid gzip file with one report under 8 MB uncompressed.")
+        guard inflateInit2_(&stream,31,ZLIB_VERSION,Int32(MemoryLayout<z_stream>.size))==Z_OK else{throw error}
+        defer{inflateEnd(&stream)}
+        let capacity=8_388_608
+        var output=Data(count:capacity)
+        let status:Int32=data.withUnsafeBytes{(input:UnsafeRawBufferPointer) in
+            output.withUnsafeMutableBytes{(dest:UnsafeMutableRawBufferPointer) in
+                stream.next_in=UnsafeMutablePointer(mutating:input.bindMemory(to:UInt8.self).baseAddress)
+                stream.avail_in=UInt32(data.count)
+                stream.next_out=dest.bindMemory(to:UInt8.self).baseAddress
+                stream.avail_out=UInt32(capacity)
+                return inflate(&stream,Z_FINISH)
+            }
+        }
+        guard status==Z_STREAM_END,stream.avail_in==0 else{throw error}
+        return output.prefix(Int(stream.total_out))
+    }
+    static func normalized(_ text:String)->String {text.lowercased().filter{$0.isLetter || $0.isNumber}}
+    static func flag(_ text:String)->Bool? {
+        switch normalized(text){
+        case "yes","true","enabled","registered","enrolled","on","1","enforced":return true
+        case "no","false","disabled","notregistered","notenrolled","off","0","notenforced":return false
+        default:return nil
+        }
+    }
+    static func accountReport(_ text:String,for kind:CheckKind)throws->Assessment {
+        let rowsText=text.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n")
+        let first=rowsText.prefix(while:{$0 != "\n"})
+        let separator:Character=first.contains("\t") ? "\t":(first.contains(",") ? ",":";")
+        var headings=[String](),columns=[String](),cell="",quoted=false,closed=false
+        var key=0,enforcement:Int?,account:Int?,seen=Set<String>()
+        var total=0,yes=0,unknown=0,forced=0,unsure=0
+        let malformed=Failure("Check the CSV header, quotes and row lengths. Use one row per account.")
+        func finish()throws{
+            columns.append(cell);cell="";closed=false
+            defer{columns=[]}
+            if columns.allSatisfy({$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}) {return}
+            if headings.isEmpty {
+                headings=columns.map(normalized)
+                let options=kind == .microsoft ? ["ismfaregistered","mfaregistered","multifactorauthenticationregistered"]:["is2svenrolled","accountsis2svenrolled","2stepverificationenrolled","2svenrolled","2stepverificationenrollment","2stepverificationenrollmentstatus"]
+                let hits=headings.indices.filter{options.contains(headings[$0])}
+                guard hits.count==1 else{throw Failure("Missing or ambiguous "+(kind == .microsoft ? "isMfaRegistered":"is_2sv_enrolled")+" column. Check the selected service.")}
+                key=hits[0]
+                account=headings.firstIndex(where:{["userprincipalname","email","emailaddress","primaryemail","useremail"].contains($0)})
+                if kind == .google {enforcement=headings.firstIndex(where:{["is2svenforced","accountsis2svenforced","2stepverificationenforced","2svenforced","2stepverificationenforcement","2stepverificationenforcementstatus"].contains($0)})}
+                return
+            }
+            guard columns.count==headings.count,total<100000 else{throw malformed}
+            if let index=account{
+                let id=columns[index].trimmingCharacters(in:.whitespaces).lowercased()
+                guard !id.isEmpty,seen.insert(id).inserted else{throw Failure("Empty or duplicate account ID. Use one row per account.")}
+            }
+            total+=1
+            if let registered=flag(columns[key]) {if registered {yes+=1}} else{unknown+=1}
+            if let i=enforcement {
+                if let value=flag(columns[i]) {if value {forced+=1}}else{unsure+=1}
+            }
+        }
+        for c in rowsText {
+            if columns.count>500 || cell.utf8.count>100000 {throw malformed}
+            if quoted {
+                if c=="\"" {quoted=false;closed=true}else{cell.append(c)}
+            }else if c==separator {columns.append(cell);cell="";closed=false}
+            else if c=="\n"{try finish()}
+            else if c=="\"" && (cell.isEmpty || closed) {
+                if closed {cell.append("\"")};closed=false;quoted=true
+            }else if closed || c=="\"" {throw malformed}
+            else{cell.append(c)}
+        }
+        guard !quoted else{throw malformed}
+        try finish()
+        guard total>0,unknown<total else{throw Failure("No recognized account statuses. Use Yes/No or True/False.")}
+        let label=kind == .microsoft ? "MFA registered":"2SV enrolled"
+        let pct=String(format:"%.1f",100.0*Double(yes)/Double(total))
+        var lines=["\(label) · \(yes) of \(total) rows (\(pct)%)","Reported no · \(total-yes-unknown)   /   Unknown · \(unknown)"]
+        if enforcement != nil {lines.append("2SV enforced · \(forced)   /   No · \(total-forced-unsure)   /   Unknown · \(unsure)")}
+        else {lines.append("Enforcement was not assessed.")}
+        lines.append("Based on the supplied CSV. Confirm the account list and review date with the administrator.")
+        return Assessment(title:kind.name,lines:lines)
+    }
+}
+private final class Aggregate:NSObject,XMLParserDelegate {
+    private var path=[String](),value="",domain="",values=[String:String]()
+    private var count=0,passed=0,quarantine=0,rejected=0
+    private var invalid=false
+    private var root=false
+    private let bad=Failure("Use a DMARC aggregate report with policy domain, positive counts and pass/fail policy results.")
+    func decode(_ xml:String)throws->Assessment {
+        guard !xml.contains("<!DOCTYPE"),!xml.contains("<!ENTITY") else{throw bad}
+        let parser=XMLParser(data:Data(xml.utf8))
+        parser.delegate=self
+        parser.shouldProcessNamespaces=true
+        parser.shouldResolveExternalEntities=false
+        parser.externalEntityResolvingPolicy = .never
+        guard parser.parse(),!invalid,root,count>0,!domain.isEmpty,domain.utf8.count<=253,
+              domain.range(of:"^[a-z0-9.-]+$",options:.regularExpression) != nil else{throw bad}
+        return Assessment(title:"Email Shield · "+domain,lines:[
+            "DMARC aligned · \(passed) of \(count) messages",
+            "Neither method aligned · \(count-passed)",
+            "Reported disposition · \(quarantine) quarantine, \(rejected) reject, \(count-quarantine-rejected) none.",
+            "One supplied aggregate report. Confirm the period and legitimate senders with the email administrator."
+        ])
+    }
+    func parser(_ parser:XMLParser,didStartElement elementName:String,namespaceURI:String?,qualifiedName:String?,attributes:[String:String]=[:]){
+        if path.isEmpty{root=elementName=="feedback"}
+        if path.count>20 || elementName.utf8.count>100{invalid=true;parser.abortParsing();return}
+        path.append(elementName);value=""
+        if path==["feedback","record"]{values=[:]}
+    }
+    func parser(_ parser:XMLParser,foundCharacters string:String){
+        if value.utf8.count+string.utf8.count>65536{invalid=true;parser.abortParsing()}else{value+=string}
+    }
+    func parser(_ parser:XMLParser,foundCDATA data:Data){self.parser(parser,foundCharacters:String(decoding:data,as:UTF8.self))}
+    func parser(_ parser:XMLParser,didEndElement name:String,namespaceURI:String?,qualifiedName:String?){
+        guard !path.isEmpty else{invalid=true;return}
+        defer{path.removeLast();value=""}
+        let result=value.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+        let key=path.joined(separator:"/")
+        if key=="feedback/policy_published/domain" {if !domain.isEmpty{invalid=true};domain=result}
+        if key=="feedback/record/row/count" || (key=="feedback/record/row/policy_evaluated/"+name && ["dkim","spf","disposition"].contains(name)){
+            if values[name] != nil {invalid=true}
+            values[name]=result
+        }
+        if key=="feedback/record" {
+            guard let n=Int(values["count"] ?? ""),n>0,n<=1_000_000_000,let d=values["dkim"],let s=values["spf"],let action=values["disposition"],
+                  ["pass","fail"].contains(d),["pass","fail"].contains(s),["quarantine","none","reject"].contains(action) else{invalid=true;return}
+            count+=n
+            if d=="pass" || s=="pass"{passed+=n}
+            if action=="quarantine"{quarantine+=n}
+            if action=="reject"{rejected+=n}
+        }
+    }
+}
+
+private struct AssessScreen:View {
+    @Environment(\.dismiss) private var dismiss
+    @State var kind:CheckKind
+    let attach:((String)->Void)?
+    @State private var choices=Array(repeating:0,count:Evidence.fields.count)
+    @State private var report:Assessment?
+    @State private var importing=false
+    @State private var busy=false
+    @State private var message=""
+    @State private var confirm=false
+    @State private var copied=false
+    private var result:Assessment? {
+        if kind == .readiness && choices.contains(where:{$0 != 0}){return Evidence.calculate(choices)}
+        return report
+    }
+    private func load(_ url:URL){
+        let selected=kind
+        busy=true;report=nil;copied=false
+        Task {
+            defer{busy=false}
+            do{
+                let summary=try await Task.detached(priority:.userInitiated){try Evidence.load(url,for:selected)}.value
+                report=summary
+            }catch{message=(error as? Failure)?.errorDescription ?? "Could not read that file. Download it to Files first and try again."}
+        }
+    }
+    var body:some View {
+        ScrollView{
+            VStack(alignment:.leading,spacing:16){
+                if attach != nil {
+                    Menu{
+                        ForEach(CheckKind.allCases){choice in
+                            Button(choice.name){kind=choice;report=nil;copied=false}
+                        }
+                    }label:{HStack{Text(kind.name).font(.title2.bold());Spacer();Image(systemName:"chevron.up.chevron.down")}.foregroundStyle(sea)}
+                    .disabled(busy)
+                }else{Text(kind.name).font(.title.bold())}
+                VStack(alignment:.leading,spacing:15){
+                    Label(kind.detail,systemImage:kind.icon).font(.headline)
+                    Text(kind.help).font(.subheadline).foregroundStyle(quiet)
+                    if kind != .readiness {
+                        Button{importing=true}label:{
+                            if busy {ProgressView().frame(maxWidth:.infinity)}
+                            else{Label(kind == .email ? "Open DMARC report":"Open account CSV",systemImage:"folder").primaryButton()}
+                        }.disabled(busy)
+                        Label("On-device analysis · 4 MB maximum",systemImage:"lock.fill").font(.caption).foregroundStyle(quiet)
+                    }else{
+                        ForEach(Evidence.fields.indices,id:\.self){i in
+                            Divider()
+                            VStack(alignment:.leading,spacing:6){
+                                Text(Evidence.fields[i]).font(.subheadline.bold())
+                                Picker(Evidence.fields[i],selection:$choices[i]){
+                                    ForEach(Evidence.states.indices,id:\.self){n in Text(Evidence.states[n]).tag(n)}
+                                }.labelsHidden().pickerStyle(.menu).tint(choices[i]==2 ? peach:sea)
+                            }
+                        }
+                    }
+                }.card()
+                if let output=result {summary(output)}
+                if kind != .readiness {
+                    Text("Original files and account names stay out of the CRM. Check the reporting period and client before saving a summary.").font(.footnote).foregroundStyle(quiet)
+                }
+            }.padding(19)
+        }.background(ink).buttonStyle(.plain)
+        .navigationTitle("Security Tools").navigationBarTitleDisplayMode(.inline)
+        .fileImporter(isPresented:$importing,allowedContentTypes:[.data],allowsMultipleSelection:false){response in
+            do {if let file=try response.get().first {load(file)}}
+            catch{message="The file could not be opened."}
+        }
+        .alert("Import unavailable",isPresented:Binding(get:{!message.isEmpty},set:{if !$0{message=""}})){
+            Button("OK"){message=""}
+        }message:{Text(message)}
+        .confirmationDialog("Add this summary to the job’s client-facing findings?",isPresented:$confirm,titleVisibility:.visible){
+            Button("Add to findings"){if let output=result{attach?(output.summary);dismiss()}}
+        }message:{Text("Review the findings and tap Save in the job editor to sync.")}
+        #if targetEnvironment(simulator)
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("--review") else{return}
+            report=try! Evidence.accountReport("isMfaRegistered\ntrue\ntrue\nfalse\ntrue",for:.microsoft)
+            await readyForCapture("Assessment")
+        }
+        #endif
+    }
+    private func summary(_ output:Assessment)->some View {
+        VStack(alignment:.leading,spacing:13){
+            Text("Review summary").eyebrow()
+            Text(output.title).font(.headline).foregroundStyle(sea)
+            ForEach(output.lines,id:\.self){line in Text(line).font(.subheadline).fixedSize(horizontal:false,vertical:true)}
+            if attach != nil {
+                Button{confirm=true}label:{Label("Add to job",systemImage:"plus.circle.fill").primaryButton()}
+            }else{
+                Button{
+                    UIPasteboard.general.setItems([["public.utf8-plain-text":output.summary]],options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(300)])
+                    copied=true
+                }label:{Label(copied ? "Copied":"Copy summary",systemImage:"doc.on.doc").foregroundStyle(sea)}
+                Text("To add results directly, open a client job and choose Security Tools.").font(.caption).foregroundStyle(quiet)
+            }
+        }.card().onChange(of:output.summary){_ in copied=false}
+    }
+}
+private struct AssessMenu:View {
+    @EnvironmentObject var d:Desk
+    @Environment(\.scenePhase) var scene
+    @State private var selected:CheckKind?
+    var body:some View {
+        VStack(alignment:.leading,spacing:14){
+            HStack{Text("Security Tools").font(.title2.bold());Spacer();Image(systemName:"shield.lefthalf.filled").foregroundStyle(sea)}
+            ForEach(CheckKind.allCases){k in
+                Button{selected=k}label:{
+                    HStack(spacing:12){
+                        Image(systemName:k.icon).font(.title3).frame(width:29).foregroundStyle(sea)
+                        VStack(alignment:.leading,spacing:4){
+                            Text(k.name).font(.headline)
+                            Text(k.detail).font(.caption).foregroundStyle(quiet)
+                        }
+                        Spacer();Image(systemName:"chevron.right").foregroundStyle(quiet)
+                    }.frame(minHeight:46).contentShape(Rectangle())
+                }
+                if k != .readiness{Divider()}
+            }
+        }.card()
+        .sheet(item:$selected){k in
+            NavigationStack{
+                AssessScreen(kind:k,attach:nil)
+                    .toolbar{ToolbarItem(placement:.confirmationAction){Button("Done"){selected=nil}}}
+            }.tint(sea).preferredColorScheme(.dark)
+            .overlay{if d.locked || !d.connected || scene == .background{Shield().environmentObject(d)}}
+        }
+        #if targetEnvironment(simulator)
+        .task {
+            if ProcessInfo.processInfo.arguments.contains("--review"){selected = .microsoft}
+        }
+        #endif
+    }
+}
+#if targetEnvironment(simulator)
+private func testEvidence(){
+    let ms="User Principal Name,MFA registered,Display Name\r\none,Yes,\"Sample, User\"\r\ntwo,No,Second\r\nthree,,Third"
+    let sample=try! Evidence.review(Data(ms.utf8),for:.microsoft)
+    precondition(sample.summary.contains("1 of 3") && sample.summary.contains("Unknown · 1") && !sample.summary.contains("Sample"))
+    let google="email,is_2sv_enrolled,is_2sv_enforced\na,true,false\nb,true,true"
+    let g=try! Evidence.accountReport(google,for:.google)
+    precondition(g.summary.contains("2 of 2") && g.summary.contains("enforced · 1"))
+    precondition((try? Evidence.accountReport(google,for:.microsoft))==nil)
+    precondition((try? Evidence.accountReport(google+"\nb,true,false",for:.google))==nil)
+    let zipped=Data(base64Encoded:"H4sIAAAAAAACCsss9k1LDEpNzywuSS1KTeHlKikqTeXlSkvMKU4FANcdUEAcAAAA")!
+    let unzipped=try! Evidence.review(zipped,for:.microsoft)
+    precondition(unzipped.summary.contains("1 of 2"))
+    let item="<record><row><count>12</count><policy_evaluated><dkim>pass</dkim><spf>fail</spf><disposition>none</disposition></policy_evaluated></row></record>"
+    let xml="<feedback><policy_published><domain>example.org</domain></policy_published>"+item+item.replacingOccurrences(of:"pass",with:"fail").replacingOccurrences(of:"12",with:"2").replacingOccurrences(of:"none",with:"quarantine")+"</feedback>"
+    let verdict=try! Evidence.review(Data(xml.utf8),for:.email)
+    precondition(verdict.summary.contains("12 of 14") && verdict.summary.contains("2 quarantine"))
+    precondition((try? Aggregate().decode("<!DOCTYPE feedback>"+xml))==nil)
+    precondition((try? Aggregate().decode(xml.replacingOccurrences(of:"12",with:"0")))==nil)
+    precondition(Evidence.calculate([1,1,3,2,0,0,0,0]).summary.contains("2 of 7"))
+}
+#endif
+
 private extension Lead {
     func summaryForConflict(_ key:String)->String {
         guard key=="jobs",let list=jobs else{return self[key].isEmpty ? "—":self[key]}
         if list.isEmpty{return "No jobs"}
         return list.map{j in
-            [j.title,j.state,j.owner,j.when,j.scope,j.findings,j.next,j.fee,j.tax,j.terms,j.checked.map{String($0+1)}.joined(separator:",")].filter{!$0.isEmpty}.joined(separator:" · ")
+            [j.title,j.state,j.owner,j.when,j.scope,j.findings,j.next,j.fee,j.tax,j.terms,j.envelopeID ?? "",j.envelopeState ?? "",j.checked.map{String($0+1)}.joined(separator:",")].filter{!$0.isEmpty}.joined(separator:" · ")
         }.joined(separator:"\n")
     }
 }
