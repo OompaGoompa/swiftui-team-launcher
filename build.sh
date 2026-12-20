@@ -8,7 +8,7 @@ build_app() {
     local sdk_path
     sdk_path=$(xcrun --sdk "$sdk" --show-sdk-path)
     mkdir -p "$app"
-    xcrun --sdk "$sdk" swiftc -parse-as-library -swift-version 5 -O \
+    xcrun --sdk "$sdk" swiftc -parse-as-library -swift-version 5 -Osize \
         -target "$target" -sdk "$sdk_path" -module-name LeadDesk \
         LeadDesk.swift -lz -o "$app/LeadDesk" 2> diagnostics.txt || { head -100 diagnostics.txt; cp diagnostics.txt output/; exit 1; }
     python3 - "$app" "$platform" "$bundle" <<'PY'
@@ -21,8 +21,8 @@ metadata = {
     'CFBundleDisplayName': 'Live Leads',
     'CFBundlePackageType': 'APPL',
     'CFBundleInfoDictionaryVersion': '6.0',
-    'CFBundleVersion': '8',
-    'CFBundleShortVersionString': '4.0',
+    'CFBundleVersion': '9',
+    'CFBundleShortVersionString': '4.1',
     'MinimumOSVersion': '16.0',
     'CFBundleSupportedPlatforms': [platform],
     'UIDeviceFamily': [1],
@@ -82,3 +82,6 @@ xcrun simctl launch --terminate-running-process "$device" "$bundle" --demo 4 --t
 for screen in Settings Templates Recipient English French; do capture "$screen"; done
 xcrun simctl launch --terminate-running-process "$device" "$bundle" --demo 1 --edit
 capture Editor
+xcrun simctl launch --terminate-running-process "$device" "$bundle" --demo 4 --helpdesk
+capture Help
+for form in Report Invoice Proposal; do cp "$data/Documents/$form.pdf" "output/$form.pdf"; done

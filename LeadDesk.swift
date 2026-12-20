@@ -902,6 +902,7 @@ private struct SettingsView:View{
                 Image(systemName:"person.crop.circle.fill").font(.largeTitle).foregroundStyle(sea)
                 VStack(alignment:.leading){Text(d.person).font(.title2.bold());Text(Team.name).foregroundStyle(quiet)}
             }.card()
+            HelpButton().card()
             LibraryButton().card()
             VStack(alignment:.leading,spacing:12){
                 Text("Team sync").eyebrow()
@@ -920,7 +921,7 @@ private struct SettingsView:View{
             }.card()
             Button{d.show("Archive")}label:{Label("Archived leads",systemImage:"archivebox").card()}
             Button("Disconnect this iPhone"){leave=true}.foregroundStyle(peach).disabled(d.busy || !d.book.pending.isEmpty)
-            Text("Version 4.0 · Native iPhone").font(.caption).foregroundStyle(quiet)
+            Text("Version 4.1 · Native iPhone").font(.caption).foregroundStyle(quiet)
         }.confirmationDialog("Revoke this phone and remove its saved copy?",isPresented:$leave,titleVisibility:.visible){
             Button("Disconnect",role:.destructive){Task{await d.disconnect()}}
         }
@@ -1358,6 +1359,17 @@ private struct Job:Codable,Identifiable,Equatable {
     var fee=""
     var tax=""
     var terms=""
+    var sender:Sender?
+    var issue:Date?
+    var due:Date?
+    var until:Date?
+    var evidence:Date?
+    var taxLabel:String?
+    var billingAddress:String?
+    var delivery:String?
+    var invoiceDetail:String?
+    var showTasks:Bool?
+    var signatureSpace:Bool?
     var envelopeID:String?
     var envelopeState:String?
     var created=Date()
@@ -1444,6 +1456,8 @@ private struct WorkDesk:View {
     @State private var filter=""
     @State private var mine=false
     @State private var ticket:Ticket?
+    @State private var forms=false
+    @State private var queued:Ticket?
     @State private var history=false
     @State private var selectedClient=""
     private var selected:Lead? {d.rows.first{$0.id==selectedClient}}
@@ -1466,6 +1480,14 @@ private struct WorkDesk:View {
                         if let client=selected,mode==0{ticket=Ticket(client,who:d.person)}
                         else{mode=1;filter="";mine=false}
                     }label:{Label("New job",systemImage:"plus").font(.subheadline.bold()).padding(12).foregroundStyle(ink).background(sea,in:Capsule())}
+                }
+                Button{forms=true}label:{
+                    HStack(spacing:10){
+                        Image(systemName:"signature").font(.title2)
+                        Text("Forms & DocuSign").bold()
+                        Spacer()
+                        Image(systemName:"chevron.right").font(.caption.bold())
+                    }.foregroundStyle(ink).padding(.horizontal,15).frame(height:49).background(sea,in:RoundedRectangle(cornerRadius:15))
                 }
                 Picker("Workspace",selection:$mode){
                     Text("Jobs").tag(0);Text("Clients").tag(1);Text("Tools").tag(2)
@@ -1495,6 +1517,12 @@ private struct WorkDesk:View {
         .onAppear{showClient()}
         .onChange(of:d.workClient){_ in showClient()}
         .onChange(of:mode){if $0==1{selectedClient=""}}
+        .sheet(isPresented:$forms,onDismiss:{
+            if let next=queued{ticket=next;queued=nil}
+        }){
+            StationeryMenu(sender:Sender(d.person),choose:{queued=$0}).environmentObject(d).tint(sea).preferredColorScheme(.dark)
+                .overlay{if d.locked || !d.connected || scene == .background {Shield().environmentObject(d)}}
+        }
         .sheet(item:$ticket){t in
             JobEditor(ticket:t,job:t.job).environmentObject(d).preferredColorScheme(.dark).tint(sea)
                 .overlay{if d.locked || !d.connected || scene == .background {Shield().environmentObject(d)}}
@@ -1594,6 +1622,21 @@ private struct JobEditor:View {
     @State private var doc="Report"
     @State private var export=false
     @State private var review=false
+    @State private var direct=false
+    private var sender:Binding<Sender>{Binding(get:{job.sender ?? Sender(d.person)},set:{job.sender=$0})}
+    private var prepared:Job{
+        var value=job
+        value.sender=sender.wrappedValue
+        if direct {value.signatureSpace=true}
+        return value
+    }
+    private func optionalText(_ key:WritableKeyPath<Job,String?>)->Binding<String>{
+        Binding(get:{job[keyPath:key] ?? ""},set:{job[keyPath:key]=$0})
+    }
+    @ViewBuilder private func chooseDate(_ name:String,_ key:WritableKeyPath<Job,Date?>)->some View{
+        Toggle(name,isOn:Binding(get:{job[keyPath:key] != nil},set:{job[keyPath:key]=$0 ? Date():nil}))
+        if job[keyPath:key] != nil{DatePicker(name,selection:Binding(get:{job[keyPath:key] ?? Date()},set:{job[keyPath:key]=$0}),displayedComponents:.date)}
+    }
     private var suggestedCheck:CheckKind {
         let title=job.title.lowercased()
         if title.contains("insurance"){return .readiness}
@@ -1608,9 +1651,11 @@ private struct JobEditor:View {
     private var client:Lead {ticket.client}
     private var current:Lead? {d.book.pending[client.id] ?? d.book.team[client.id]}
     private var shared:Bool {current?.rev==client.rev && d.connected && !d.locked}
-    private var canExport:Bool {shared && job.valid && !client.blocked && (doc=="Report" || job.amount != nil)}
+    private var canExport:Bool {shared && sender.wrappedValue.valid && job.valid && !client.blocked && (doc=="Report" || job.amount != nil)}
     func commit(_ deleting:Bool=false){
         guard shared else {failure="This record changed. Copy new notes and reopen the job to review the latest version.";return}
+        if !deleting && !sender.wrappedValue.valid{failure="Review the sender name and email.";return}
+        if !deleting && job.sender==nil {job.sender=Sender(d.person)}
         do{
             let changed=try client.updating(job,remove:deleting)
             if d.save(changed){dismiss()}
@@ -1620,6 +1665,38 @@ private struct JobEditor:View {
     private func applyService(){
         guard let s=Service.catalog.first(where:{$0.id==chosen}) else{return}
         job.title=s.title;job.tasks=s.tasks;job.checked=[]
+    }
+    private var exportPanel:some View{
+        Section{
+            Picker("Document",selection:$doc){ForEach(["Report","Proposal","Invoice"],id:\.self){Text($0).tag($0)}}.pickerStyle(.segmented)
+            SenderFields(person:sender)
+            if client.blocked{Text("Sharing disabled for this contact.").foregroundStyle(peach)}
+            else if !shared{Text("Reopen this client to review the latest changes.").foregroundStyle(peach)}
+            else if doc != "Report" && job.amount==nil{Text("Enter the service fee under Billing first.").foregroundStyle(peach)}
+            HStack(spacing:14){
+                Button{direct=false;export=true}label:{Label("Preview",systemImage:"doc.richtext").frame(maxWidth:.infinity)}.buttonStyle(.bordered)
+                Button{direct=true;export=true}label:{Label("DocuSign",systemImage:"signature").frame(maxWidth:.infinity)}.buttonStyle(.borderedProminent).foregroundStyle(ink)
+            }.disabled(!canExport)
+            DisclosureGroup("Document details"){
+                TextField("Client address (optional)",text:optionalText(\.billingAddress),axis:.vertical)
+                chooseDate("Set issue date",\.issue)
+                if doc=="Report"{
+                    chooseDate("Evidence date",\.evidence)
+                    Toggle("Include work checklist",isOn:Binding(get:{job.showTasks ?? false},set:{job.showTasks=$0}))
+                }else if doc=="Invoice"{
+                    chooseDate("Payment due",\.due)
+                    TextField("Service date or reference",text:optionalText(\.invoiceDetail),axis:.vertical)
+                }else{
+                    chooseDate("Valid through",\.until)
+                    TextField("Deliverables and timing",text:optionalText(\.delivery),axis:.vertical)
+                }
+                if doc != "Proposal"{
+                    Toggle("Receipt signature area",isOn:Binding(get:{job.signatureSpace ?? false},set:{job.signatureSpace=$0}))
+                }
+                Text("From applies to this job’s documents. The assigned teammate stays the same. Review dates and amounts before sending.").font(.caption).foregroundStyle(quiet)
+            }
+        }header:{Text("Documents · From")}footer:{Text("Tap Save to keep your changes. DocuSign opens a PDF handoff.")}
+        .listRowBackground(panel)
     }
     private var overview:some View {
         Section{
@@ -1685,17 +1762,9 @@ private struct JobEditor:View {
             HStack{Text("Tax amount");Spacer();TextField("CAD",text:$job.tax).keyboardType(.decimalPad).multilineTextAlignment(.trailing)}
             if let amount=job.amount {Text("Total  ·  "+Job.money(amount)).font(.headline.monospacedDigit()).foregroundStyle(sea)}
             else if !job.fee.isEmpty || !job.tax.isEmpty {Text("Enter a fee and optional tax amount with up to two decimals.").foregroundStyle(peach)}
-            TextField("Payment terms, due date or proposal details",text:$job.terms,axis:.vertical).lineLimit(2...5)
+            TextField("Tax label or registration (optional)",text:optionalText(\.taxLabel))
+            TextField("Payment terms and instructions",text:$job.terms,axis:.vertical).lineLimit(2...5)
         }header:{Text("Billing · CAD")}footer:{Text("Tax is entered as a dollar amount. Billing does not change the sales pipeline.")}
-        .listRowBackground(panel)
-        Section{
-            Picker("Document",selection:$doc){ForEach(["Report","Proposal","Invoice"],id:\.self){Text($0).tag($0)}}.pickerStyle(.segmented)
-            if client.blocked {Text("Sharing disabled for this contact.").foregroundStyle(peach)}
-            else if !shared {Text("Reopen this client to review the latest changes.").foregroundStyle(peach)}
-            else if doc != "Report" && job.amount==nil {Text("Add the service fee above first.").foregroundStyle(quiet)}
-            Button{export=true}label:{Label("Preview, sign & share PDF",systemImage:"doc.richtext").foregroundStyle(sea)}
-            .disabled(!canExport)
-        }header:{Text("Documents")}footer:{Text("PDFs use the current form. Save the job separately to sync your work.")}
         .listRowBackground(panel)
         Section{
             TextField("Envelope ID (optional)",text:Binding(get:{job.envelopeID ?? ""},set:{job.envelopeID=String($0.prefix(64))}))
@@ -1709,6 +1778,7 @@ private struct JobEditor:View {
     var body:some View {
         NavigationStack{
             Form{
+                exportPanel
                 overview
                 progress
                 documents
@@ -1719,7 +1789,7 @@ private struct JobEditor:View {
                         }
                 }
             }.scrollContentBackground(.hidden).background(ink).scrollDismissesKeyboard(.interactively)
-            .navigationDestination(isPresented:$export){DocumentDesk(client:client,job:job,kind:doc)}
+            .navigationDestination(isPresented:$export){DocumentDesk(client:client,job:prepared,kind:doc,forSigning:direct)}
             .navigationDestination(isPresented:$review){
                 AssessScreen(kind:suggestedCheck,attach:{summary in
                     if !job.findings.contains(summary){job.findings += (job.findings.isEmpty ? "":"\n\n")+summary}
@@ -1795,7 +1865,7 @@ private struct ExportPDF:FileDocument {
 private struct Handoff:View {
     var data:Data
     var name:String
-    var client:Lead
+    var client:Lead?
     @State private var saving=false
     @State private var saved=false
     @State private var error=false
@@ -1812,9 +1882,11 @@ private struct Handoff:View {
                 }.card()
                 VStack(alignment:.leading,spacing:12){
                     Text("2   Confirm the signer").font(.headline)
+                    if let client=client{
                     Text(client.name).bold()
                     if !client["contact"].isEmpty{Text(client["contact"])}
                     if Draft.valid(client["email"]) {Text(client["email"]).textSelection(.enabled).foregroundStyle(sea)}
+                    }
                     Text("Verify the signer and their email before sending.").font(.footnote).foregroundStyle(quiet)
                 }.card()
                 VStack(alignment:.leading,spacing:14){
@@ -1845,6 +1917,7 @@ private struct DocumentDesk:View {
     let client:Lead
     let job:Job
     let kind:String
+    let forSigning:Bool
     @State private var strokes:[[CGPoint]]=[]
     @State private var signer=""
     @State private var signing=false
@@ -1870,8 +1943,8 @@ private struct DocumentDesk:View {
                 ScrollView{
                     VStack(alignment:.leading,spacing:16){
                         Text(client.name).font(.title2.bold())
-                        Text("I have reviewed this \(kind.lowercased()) for \(job.title) and approve its contents.").font(.headline)
-                        TextField("Signer’s full name",text:$signer).textFieldStyle(.roundedBorder).textContentType(.name)
+                        Text(acknowledgement(kind)).font(.headline)
+                        TextField("Signer’s name and title",text:$signer).textFieldStyle(.roundedBorder).textContentType(.name)
                         Autograph(strokes:$strokes)
                         Button("Clear signature"){strokes=[]}
                         Text("The signature is included only in this PDF. Save a copy before leaving the preview.").font(.footnote).foregroundStyle(quiet)
@@ -1891,10 +1964,10 @@ private struct DocumentDesk:View {
                         Label("Save or share",systemImage:"square.and.arrow.up").font(.subheadline.bold())
                     }.buttonStyle(.borderedProminent).foregroundStyle(ink)
                 }
-                Button{handoff=true}label:{Label("Prepare for DocuSign",systemImage:"doc.badge.arrow.up").font(.subheadline.bold()).foregroundStyle(sea)}.padding(.bottom,10)
+                Button{handoff=true}label:{Label("Continue to DocuSign",systemImage:"signature").primaryButton()}.padding(.horizontal,18).padding(.bottom,8)
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(ink)
-        .navigationTitle(kind+" · "+job.number).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(forSigning ? "DocuSign · Review PDF":kind+" · "+job.number).navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented:$handoff){
             if allowed {Handoff(data:bytes,name:kind+"-"+job.number,client:client)}
             else{Text("Reopen the client to verify sharing permission.")}
@@ -1909,87 +1982,6 @@ private struct DocumentDesk:View {
             }
         }
         #endif
-    }
-}
-private struct JobPDF {
-    let client:Lead
-    let job:Job
-    let kind:String
-    let stamp:Date
-    let signer:String
-    let strokes:[[CGPoint]]
-    func render()->Data {
-        let dark=UIColor(red:0.025,green:0.08,blue:0.1,alpha:1)
-        let green=UIColor(red:0.0,green:0.38,blue:0.25,alpha:1)
-        let page=CGRect(x:0,y:0,width:612,height:792)
-        return UIGraphicsPDFRenderer(bounds:page).pdfData{ctx in
-            var y:CGFloat=0
-            var number=0
-            func line(_ text:String,_ x:CGFloat,_ top:CGFloat,_ size:CGFloat,_ color:UIColor,_ bold:Bool=false){
-                (text as NSString).draw(at:CGPoint(x:x,y:top),withAttributes:[.font:bold ? UIFont.boldSystemFont(ofSize:size):UIFont.systemFont(ofSize:size),.foregroundColor:color])
-            }
-            func newPage(){
-                ctx.beginPage()
-                number += 1
-                dark.setFill();UIRectFill(CGRect(x:0,y:0,width:612,height:85))
-                UIImage(named:"Brand.png")?.draw(in:CGRect(x:34,y:15,width:55,height:55))
-                line(Team.name,98,22,21,.white,true)
-                line(kind.uppercased()+"   /   "+job.number,98,51,11,.white,true)
-                line(Team.stamp(stamp),485,32,12,.white)
-                green.setFill();UIRectFill(CGRect(x:40,y:744,width:532,height:1))
-                line(Letters.shared.website+"    ·    "+(Letters.shared.addresses[job.owner] ?? job.owner),40,755,10,dark)
-                line("Page \(number)",521,755,10,dark)
-                y=109
-            }
-            func block(_ label:String,_ value:String){
-                if value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{return}
-                if y>680{newPage()}
-                line(label.uppercased(),40,y,10,green,true);y+=17
-                let attr:[NSAttributedString.Key:Any]=[.font:UIFont.systemFont(ofSize:13),.foregroundColor:dark]
-                let store=NSTextStorage(string:value,attributes:attr)
-                let layout=NSLayoutManager()
-                let box=NSTextContainer(size:CGSize(width:528,height:CGFloat.greatestFiniteMagnitude))
-                box.lineFragmentPadding=0
-                layout.addTextContainer(box);store.addLayoutManager(layout)
-                let range=layout.glyphRange(for:box)
-                layout.enumerateLineFragments(forGlyphRange:range){rect,used,_,glyphs,_ in
-                    if y+rect.height>724{newPage()}
-                    layout.drawGlyphs(forGlyphRange:glyphs,at:CGPoint(x:40,y:y-rect.minY))
-                    y+=rect.height+3
-                }
-                y+=12
-            }
-            newPage()
-            block(kind=="Invoice" ? "Bill to":"Prepared for",[client.name,client["contact"],client["town"]].filter{!$0.isEmpty}.joined(separator:"  ·  "))
-            block("Service",job.title+"  /  "+job.owner)
-            if let start=job.start {block("Appointment",start.formatted(date:.abbreviated,time:.shortened)+"  "+TimeZone.current.identifier)}
-            block("Scope",job.scope)
-            if kind=="Report" {
-                block("Checklist",job.tasks.enumerated().map{job.checked.contains($0.offset) ? "[Done]  "+$0.element:"[Open]  "+$0.element}.joined(separator:"\n"))
-                block("Findings and work completed",job.findings)
-                block("Next steps",job.next)
-            }else if let total=job.amount, let fee=Job.cents(job.fee) {
-                block("Service fee",Job.money(fee))
-                block("Tax",Job.money(total-fee))
-                block(kind=="Invoice" ? "Total invoiced":"Proposed total",Job.money(total))
-                block("Terms",job.terms)
-                block("Prepared by",Team.name+"\n"+Letters.shared.mailing)
-            }
-            if !strokes.isEmpty {
-                if y>554{newPage()}
-                block("Approval","I have reviewed this \(kind.lowercased()) and approve its contents.\n"+signer+"  ·  "+ISO8601DateFormatter().string(from:stamp))
-                dark.setStroke()
-                for points in strokes {
-                    let path=UIBezierPath()
-                    path.lineWidth=1.6;path.lineCapStyle = .round
-                    for (i,p) in points.enumerated(){
-                        let q=CGPoint(x:40+p.x*265,y:y+p.y*84)
-                        if i==0{path.move(to:q)}else{path.addLine(to:q)}
-                    }
-                    path.stroke()
-                }
-            }
-        }
     }
 }
 
@@ -2131,6 +2123,23 @@ private func testWork(_ client:Lead)->Lead {
     precondition(LocalReview.plan(Date()).contains("recovery"))
     precondition(LocalReview.coverage("40","35")?.contains("87.50%")==true)
     precondition(LocalReview.coverage("0","0")==nil && LocalReview.coverage("1","2")==nil)
+    job.findings="2SV enrolled · 21 of 24 rows (87.5%)\nReported no · 3   /   Unknown · 0"
+    job.next="Confirm open items with the account administrator."
+    job.delivery="A written summary and one review call."
+    job.terms="Payment is due within 15 days of invoicing."
+    job.due=Date().addingTimeInterval(15*86400)
+    job.until=job.due
+    job.evidence=Date()
+    job.sender=Sender(Team.owners[1])
+    let signedJob=try! client.updating(job)
+    precondition(signedJob.jobs?.first?.sender?.key==Team.owners[1] && signedJob.jobs?.first?.owner==job.owner)
+    for kind in ["Report","Invoice","Proposal"]{
+        let proof=JobPDF(client:client,job:job,kind:kind,stamp:Date(),signer:"",strokes:[]).render()
+        let pdf=PDFDocument(data:proof)!
+        precondition(pdf.pageCount>0 && pdf.string?.contains(Team.owners[1])==true)
+        let url=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent(kind+".pdf")
+        try! proof.write(to:url)
+    }
     job.findings=String(repeating:"Test document line. \n",count:100)
     for kind in ["Report","Invoice","Proposal"]{
         let data=JobPDF(client:client,job:job,kind:kind,stamp:Date(),signer:"Example",strokes:[[.zero,CGPoint(x:1,y:1)]]).render()
@@ -2139,7 +2148,7 @@ private func testWork(_ client:Lead)->Lead {
         precondition(doc.string?.contains("Example")==true)
         if kind != "Report"{precondition(doc.string?.contains("130.57")==true)}
     }
-    return updated
+    return signedJob
 }
 #endif
 
@@ -2486,12 +2495,455 @@ private func testEvidence(){
 }
 #endif
 
+private struct JobPDF {
+    let client:Lead
+    let job:Job
+    let kind:String
+    let stamp:Date
+    let signer:String
+    let strokes:[[CGPoint]]
+    var from:Sender {job.sender ?? Sender(job.owner)}
+    var reference:String {
+        let code=kind=="Report" ? "RPT":(kind=="Invoice" ? "INV":"PRO")
+        return code+"-"+job.number
+    }
+    func render()->Data {
+        let format=UIGraphicsPDFRendererFormat()
+        format.documentInfo=[kCGPDFContextTitle as String:kind+" "+reference,kCGPDFContextAuthor as String:Stationery.current.company]
+        let page=CGRect(x:0,y:0,width:612,height:792)
+        return UIGraphicsPDFRenderer(bounds:page,format:format).pdfData{ctx in
+            let sheet=Paper(ctx,self)
+            sheet.compose()
+        }
+    }
+}
+private final class Paper {
+    let ctx:UIGraphicsPDFRendererContext
+    let doc:JobPDF
+    let info=Stationery.current
+    let black=UIColor(white:0.11,alpha:1)
+    let gray=UIColor(white:0.26,alpha:1)
+    let green=UIColor(red:0.18,green:0.62,blue:0.357,alpha:1)
+    let forest=UIColor(red:0.03,green:0.47,blue:0.26,alpha:1)
+    let mint=UIColor(red:0.91,green:0.966,blue:0.934,alpha:1)
+    let soft=UIColor(red:0.953,green:0.965,blue:0.960,alpha:1)
+    var y:CGFloat=0
+    var page=0
+    var sectionIndex=0
+    var j:Job{doc.job}
+    var person:Sender{doc.from}
+    var bill:Bool{doc.kind=="Invoice"}
+    var report:Bool{doc.kind=="Report"}
+    init(_ context:UIGraphicsPDFRendererContext,_ source:JobPDF){ctx=context;doc=source}
+    func font(_ size:CGFloat,_ weight:Int)->UIFont{
+        let name=["Regular","Medium","SemiBold","Bold","ExtraBold"][weight]
+        return UIFont(name:"Inter-"+name,size:size) ?? UIFont.systemFont(ofSize:size,weight:[UIFont.Weight.regular,.medium,.semibold,.bold,.heavy][weight])
+    }
+    func box(_ x:CGFloat,_ top:CGFloat,_ w:CGFloat,_ h:CGFloat,_ color:UIColor,_ radius:CGFloat=0){
+        color.setFill()
+        UIBezierPath(roundedRect:CGRect(x:x,y:top,width:w,height:h),cornerRadius:radius).fill()
+    }
+    func line(_ top:CGFloat,_ x:CGFloat=44,_ end:CGFloat=568){box(x,top,end-x,0.7,UIColor(white:0.88,alpha:1))}
+    func txt(_ value:String,_ x:CGFloat,_ baseline:CGFloat,_ limit:CGFloat,_ size:CGFloat=10,_ weight:Int=0,_ color:UIColor?=nil,_ right:Bool=false,_ tracking:CGFloat=0){
+        let s=value.components(separatedBy:.newlines).joined(separator:" ") as NSString
+        let face=font(size,weight)
+        let attr:[NSAttributedString.Key:Any]=[.font:face,.foregroundColor:color ?? black,.kern:tracking]
+        let width=s.size(withAttributes:attr).width
+        let ratio=min(1,limit/max(width,1))
+        let g=ctx.cgContext
+        g.saveGState()
+        g.translateBy(x:x+(right ? limit-width*ratio:0),y:baseline)
+        g.scaleBy(x:ratio,y:ratio)
+        s.draw(at:CGPoint(x:0,y:-face.ascender),withAttributes:attr)
+        g.restoreGState()
+    }
+    func cap(_ title:String,_ x:CGFloat,_ top:CGFloat,_ w:CGFloat){
+        txt(title.uppercased(),x,top,w,7.8,3,forest,false,1.1)
+    }
+    func formatted(_ date:Date)->String {
+        let f=DateFormatter();f.locale=Locale(identifier:"en_CA");f.dateFormat="dd MMM yyyy"
+        return f.string(from:date)
+    }
+    func nextPage(){
+        ctx.beginPage();page+=1
+        box(0,0,612,6,green)
+        if let img=UIImage(named:"Letterhead.png"){img.draw(in:CGRect(x:40,y:22,width:79.32,height:56))}
+        else{txt(info.company,44,54,120,15,4,forest)}
+        txt(report ? "CLIENT REPORT":(bill ? "BILLING STATEMENT":"PROFESSIONAL SERVICES"),186,38,382,8,2,green,true,1.6)
+        txt(report ? "Security Review Report":(bill ? "Invoice":"Service Proposal"),150,60,418,20,4,black,true)
+        txt(info.web+"   ·   "+person.contact,135,76,433,8.6,1,gray,true)
+        line(92)
+        box(44,671,524,45,soft,5);box(44,671,4,45,green,2)
+        cap("Your contact",60,689,93)
+        txt(person.label+"   ·   "+person.contact,159,689,397,9,2)
+        txt(info.mailing,159,704,397,8.6,0,gray)
+        txt(doc.reference+"     /     "+doc.client.name,44,737,420,8.2,1,gray)
+        txt("Page \(page)",485,737,83,8.2,2,gray,true)
+        box(0,755.5,612,2.5,green);box(0,758,612,34,black)
+        txt(info.company,44,772,315,8.4,3,.white)
+        txt(info.web,373,772,195,8.4,3,UIColor(red:0.36,green:0.79,blue:0.54,alpha:1),true)
+        txt(info.business,44,782.5,352,7.2,0,.lightGray)
+        txt(info.languages,397,782.5,171,7.2,0,.lightGray,true)
+        y=118
+        if page==1{
+            txt(doc.client.name,44,117,376,14,3)
+            let clientLine=[doc.client["contact"],j.billingAddress ?? "",doc.client["town"]].filter{!$0.isEmpty}.joined(separator:"   ·   ")
+            txt(clientLine,44,135,367,9.5,0,gray)
+            txt(doc.reference,423,116,145,11,3,forest,true)
+            txt("Issued "+formatted(j.issue ?? doc.stamp),407,134,161,9.2,1,gray,true)
+            box(44,151,524,49,soft,5)
+            cap("Service",56,169,230);txt(j.title,56,186,231,9.4,2)
+            cap("Prepared by",302,169,100);txt(person.name,302,186,100,9.4,2)
+            let date=report ? j.evidence:(bill ? j.due:j.until)
+            if let date=date{
+                cap(report ? "Evidence date":(bill ? "Payment due":"Valid through"),414,169,143)
+                txt(formatted(date),414,186,143,9.4,2)
+            }else{
+                cap("Reference",414,169,143);txt(j.number,414,186,143,9.4,2)
+            }
+            y=229
+        }
+    }
+    func room(_ h:CGFloat){if y+h>658{nextPage()}}
+    func heading(_ title:String,_ reserve:CGFloat=65){
+        room(reserve);sectionIndex+=1
+        box(44,y-10,18,18,green,9)
+        txt(String(sectionIndex),50,y+2.5,10,9.5,3,.white)
+        txt(title,69,y+3,499,11.5,3)
+        line(y+12);y+=33
+    }
+    func paragraph(_ value:String){
+        let value=value.trimmingCharacters(in:.whitespacesAndNewlines)
+        if value.isEmpty{return}
+        let store=NSTextStorage(string:value,attributes:[.font:font(10,0),.foregroundColor:gray])
+        let layout=NSLayoutManager()
+        let area=NSTextContainer(size:CGSize(width:524,height:CGFloat.greatestFiniteMagnitude))
+        area.lineFragmentPadding=0
+        layout.addTextContainer(area);store.addLayoutManager(layout)
+        let range=layout.glyphRange(for:area)
+        layout.enumerateLineFragments(forGlyphRange:range){rect,_,_,glyphs,_ in
+            self.room(max(6,rect.height-7))
+            layout.drawGlyphs(forGlyphRange:glyphs,at:CGPoint(x:44,y:self.y-10-rect.minY))
+            self.y+=max(15,rect.height+2)
+        }
+        y+=14
+    }
+    func block(_ title:String,_ content:String){
+        if content.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{return}
+        heading(title);paragraph(content);y+=8
+    }
+    func money(_ cents:Int)->String{
+        let f=NumberFormatter();f.locale=Locale(identifier:"en_CA");f.numberStyle = .decimal;f.minimumFractionDigits=2;f.maximumFractionDigits=2
+        return "$"+(f.string(from: NSNumber(value:Double(cents)/100)) ?? String(cents))
+    }
+    func fees(){
+        guard let sum=j.amount,let fee=Job.cents(j.fee) else{return}
+        if !bill{
+            heading("Fees and payment",100)
+            let label=(j.taxLabel ?? "").isEmpty ? "Tax":(j.taxLabel ?? "Tax")
+            paragraph("Professional fee "+money(fee)+"    /    "+label+" "+money(sum-fee))
+            paragraph(j.terms)
+            room(43)
+            box(44,y-6,524,40,mint,5)
+            txt("Proposed total",58,y+20,245,11,3,forest)
+            txt("CAD "+money(sum),310,y+21,244,14,3,forest,true)
+            y+=58
+            return
+        }
+        heading(bill ? "Services provided":"Professional fees",186)
+        box(44,y-7,524,27,soft,3);cap("Description",56,y+10,299);cap("Qty",384,y+10,35);cap("Amount (CAD)",467,y+10,93)
+        y+=42
+        txt(j.title,56,y,311,10,1);txt("1",391,y,27,10,1)
+        txt(money(fee),430,y,125,10,2,black,true)
+        line(y+11);y+=32
+        let tax=(j.taxLabel ?? "").trimmingCharacters(in:.whitespaces)
+        txt(tax.isEmpty ? "Tax":tax,60,y,350,9.5,1,gray,true)
+        txt(money(sum-fee),429,y,126,9.5,2,black,true)
+        y+=15
+        box(44,y,524,41,mint,5);txt(bill ? "Amount due":"Proposed total",58,y+26,245,11,3,forest)
+        txt("CAD "+money(sum),310,y+27,244,14,3,forest,true);y+=69
+    }
+    func findings(){
+        guard !j.findings.isEmpty else{return}
+        let pattern=#"(2SV enrolled|MFA registered) · ([0-9]+) of ([0-9]+) rows [^\n]*\nReported no · ([0-9]+)   /   Unknown · ([0-9]+)"#
+        let src=j.findings as NSString
+        if let re=try? NSRegularExpression(pattern:pattern),
+           let hit=re.firstMatch(in:j.findings,range:NSRange(location:0,length:src.length)),
+           let yes=Int(src.substring(with:hit.range(at:2))),let count=Int(src.substring(with:hit.range(at:3))),
+           let no=Int(src.substring(with:hit.range(at:4))),let unknown=Int(src.substring(with:hit.range(at:5))),
+           count>0,count<=100000,unknown==0,yes<=count,no==count-yes {
+            heading("Findings",145)
+            let isGoogle=src.substring(with:hit.range(at:1)).hasPrefix("2SV")
+            box(44,y-7,524,79,mint,6)
+            for (a,h,n) in [(58,"Accounts reviewed",count),(240,isGoogle ? "Enrolled":"Registered",yes),(409,isGoogle ? "Not enrolled":"Not registered",no)]{
+                cap(h,CGFloat(a),y+12,148);txt(String(n),CGFloat(a),y+36,148,18,3)
+            }
+            box(58,y+49,496,7,UIColor(white:0.84,alpha:1),3)
+            if yes>0{box(58,y+49,496*CGFloat(yes)/CGFloat(count),7,green,3)}
+            y+=97
+            paragraph(j.findings)
+            y+=8
+        }else{block("Findings",j.findings)}
+    }
+    func approval(){
+        room(124)
+        heading(bill ? "Receipt of invoice":(report ? "Receipt of report":"Client acceptance"),124)
+        let top=y-8
+        box(44,top,524,94,mint,6)
+        txt(acknowledgement(doc.kind),57,top+20,496,9.2,1)
+        if !doc.strokes.isEmpty{
+            black.setStroke()
+            for points in doc.strokes{
+                let p=UIBezierPath();p.lineWidth=1.15;p.lineCapStyle = .round
+                for (i,v) in points.enumerated(){
+                    let q=CGPoint(x:60+v.x*187,y:top+25+v.y*40)
+                    if i==0{p.move(to:q)}else{p.addLine(to:q)}
+                }
+                p.stroke()
+            }
+            txt(doc.signer,273,top+62,171,10,2)
+            txt(formatted(doc.stamp),463,top+62,90,9.4,1)
+        }
+        for (x,end,label) in [(57,257,"Authorized signature"),(273,447,"Printed name and title"),(463,554,"Date")]{
+            box(CGFloat(x),top+70,CGFloat(end-x),0.6,gray)
+            txt(label,CGFloat(x),top+83,CGFloat(end-x),8,1,gray)
+        }
+        y+=113
+    }
+    func compose(){
+        nextPage()
+        if report{
+            block("Scope and evidence",j.scope)
+            findings()
+            block("Next steps",j.next)
+            if j.showTasks==true || [j.scope,j.findings,j.next].allSatisfy({$0.isEmpty}) {
+                block("Review activities",j.tasks.enumerated().map{(j.checked.contains($0.offset) ? "Completed":"Pending")+"   /   "+$0.element}.joined(separator:"\n"))
+            }
+        }else{
+            if !bill{block("Scope of work",j.scope);block("Deliverables and timing",j.delivery ?? "")}
+            else{block("Service details",j.invoiceDetail ?? "")}
+            fees()
+            if bill{block("Payment instructions",j.terms)}
+        }
+        if !doc.strokes.isEmpty || doc.kind=="Proposal" || j.signatureSpace==true {approval()}
+    }
+}
+
+private struct Stationery:Decodable {
+    let company,business,languages,web,mailing:String
+    let phones:[String:String]
+    static let current:Stationery = {
+        if let url=Bundle.main.url(forResource:"Stationery",withExtension:"json"),
+           let data=try? Data(contentsOf:url),let value=try? JSONDecoder().decode(Stationery.self,from:data){return value}
+        return Stationery(company:Team.name,business:"Demonstration copy",languages:"Sample records",web:Letters.shared.website,mailing:Letters.shared.mailing,phones:[:])
+    }()
+}
+private struct Sender:Equatable,Codable {
+    var key:String
+    var name:String
+    var role:String
+    var email:String
+    var phone:String
+    init(_ person:String){
+        key=person;name=person;role=""
+        email=Letters.shared.addresses[person] ?? ""
+        phone=Stationery.current.phones[person] ?? ""
+    }
+    var label:String {[name,role].filter{!$0.isEmpty}.joined(separator:", ")}
+    var contact:String {[email,phone].filter{!$0.isEmpty}.joined(separator:"   ·   ")}
+    var valid:Bool {
+        !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && Draft.valid(email)
+            && name.count<=48 && role.count<=40 && phone.count<=30 && email.count<=78
+            && ![label,contact].contains{$0.rangeOfCharacter(from:.newlines) != nil}
+    }
+}
+private struct SenderFields:View {
+    @Binding var person:Sender
+    var body:some View {
+        Picker("From",selection:Binding(get:{person.key},set:{person=Sender($0)})){
+            ForEach(Team.owners,id:\.self){Text($0).tag($0)}
+            Text("Custom").tag("")
+        }.pickerStyle(.segmented)
+        DisclosureGroup(person.label.isEmpty ? "Enter sender details":person.label){
+            TextField("Sender name",text:$person.name).textContentType(.name)
+            TextField("Title (optional)",text:$person.role)
+            TextField("Work email",text:$person.email).keyboardType(.emailAddress).autocorrectionDisabled().textInputAutocapitalization(.never)
+            TextField("Phone (optional)",text:$person.phone).keyboardType(.phonePad)
+        }
+        if !person.valid{Text("Add a name and valid work email. Keep the name under 49 characters, title under 41 and phone under 31.").font(.caption).foregroundStyle(peach)}
+        else{Text(person.contact).font(.caption).foregroundStyle(quiet)}
+    }
+}
+private enum RequestTemplate {
+    static func render(_ sender:Sender)->Data? {
+        guard sender.valid,let url=Bundle.main.url(forResource:"Request",withExtension:"pdf"),var data=try? Data(contentsOf:url) else{return nil}
+        for i in 1...2{
+            let content=i==1 ? Stationery.current.web+"   ·   "+sender.contact:sender.label+"   ·   "+sender.contact
+            guard let encoded=content.data(using:.windowsCP1252) else{return nil}
+            let hex=encoded.map{String(format:"%02X",$0)}.joined()
+            let font=UIFont(name:"Helvetica",size:8.6) ?? .systemFont(ofSize:8.6)
+            let measured=Double((content as NSString).size(withAttributes:[.font:font]).width)
+            let width=i==1 ? 421.0:377.0
+            let factor=min(1,width/max(1,measured))
+            guard factor>=0.72 else{return nil}
+            let x=i==1 ? 568-measured*factor:178
+            let y=i==1 ? 716.0:108.5
+            let position=String(format:"%.4f 0 0 1 %.3f %.1f",locale:Locale(identifier:"en_US_POSIX"),factor,x,y)
+            let command="q 0.2 0.2 0.2 rg BT /F1 8.6 Tf "+position+" Tm <"+hex+"> Tj ET Q"
+            let islot="%CONTACT"+String(i)
+            let mark=Data(islot.padding(toLength:1200,withPad:" ",startingAt:0).utf8)
+            guard command.utf8.count<1200,let range=data.range(of:mark) else{return nil}
+            data.replaceSubrange(range,with:Data(command.padding(toLength:1200,withPad:" ",startingAt:0).utf8))
+        }
+        return data
+    }
+}
+private struct StationeryMenu:View {
+    @EnvironmentObject var d:Desk
+    @Environment(\.dismiss) var dismiss
+    @State var sender:Sender
+    var choose:(Ticket)->Void
+    @State private var search=""
+    @State private var show=false
+    @State private var problem=false
+    @State private var data=Data()
+    var body:some View{
+        NavigationStack{
+            Form{
+                Section{
+                    SenderFields(person:$sender)
+                    Button{if let pdf=RequestTemplate.render(sender){data=pdf;show=true}else{problem=true}}label:{
+                        Label("Preview client request form",systemImage:"doc.text.fill")
+                    }.disabled(!sender.valid)
+                }header:{Text("Blank form · From")}footer:{Text("Choose a sender for the blank request. For a client document, choose a job below and set From inside the job.")}
+                .listRowBackground(panel)
+                Section{
+                    TextField("Search client or service",text:$search)
+                    if d.tickets.isEmpty{Text("Create a job in Services first.").foregroundStyle(quiet)}
+                    ForEach(d.tickets.filter{!$0.client.blocked && (search.isEmpty || $0.client.name.localizedCaseInsensitiveContains(search) || $0.job.title.localizedCaseInsensitiveContains(search))}){t in
+                        Button{choose(t);dismiss()}label:{
+                            VStack(alignment:.leading,spacing:4){
+                                Text(t.client.name).bold()
+                                Text(t.job.title+" · "+t.job.number).foregroundStyle(quiet).font(.caption)
+                            }
+                        }
+                    }
+                }header:{Text("Reports, proposals & invoices")}
+                .listRowBackground(panel)
+            }.scrollContentBackground(.hidden).background(ink).navigationTitle("Forms & DocuSign").navigationBarTitleDisplayMode(.inline)
+            .toolbar{ToolbarItem(placement:.confirmationAction){Button("Close"){dismiss()}}}
+            .alert("Form unavailable",isPresented:$problem){Button("OK"){}}message:{Text("Check your sender details. Use a shorter name or title with Western European characters.")}
+            .navigationDestination(isPresented:$show){RequestPreview(data:data)}
+        }
+    }
+}
+private struct RequestPreview:View{
+    let data:Data
+    @State private var handoff=false
+    var body:some View{
+        VStack(spacing:12){
+            PDFPreview(bytes:data).allowsHitTesting(false)
+            Text("Blank preview. Share a copy to fill it in a PDF reader.").font(.footnote).foregroundStyle(quiet)
+            HStack{
+                ShareLink(item:PDFItem(bytes:data,name:"Request.pdf"),preview:SharePreview("Request form")){Label("Share",systemImage:"square.and.arrow.up")}
+                Spacer()
+                Button{handoff=true}label:{Label("DocuSign",systemImage:"signature")}.buttonStyle(.borderedProminent).foregroundStyle(ink)
+            }.padding(.horizontal,24).padding(.bottom)
+        }.background(ink).navigationTitle("Client request")
+        .navigationDestination(isPresented:$handoff){Handoff(data:data,name:"Client-Request",client:nil)}
+    }
+}
+private func acknowledgement(_ kind:String)->String{
+    switch kind{
+    case "Proposal":return "I am authorized to accept the scope, fees and terms in this proposal on behalf of the client."
+    case "Invoice":return "I acknowledge receipt of this invoice. This signature does not confirm payment."
+    default:return "I acknowledge receipt of this report on behalf of the client. This signature does not certify the findings."
+    }
+}
+
+private struct HelpButton:View{
+    @EnvironmentObject var d:Desk
+    @Environment(\.scenePhase) var scene
+    @State private var show=false
+    var body:some View{
+        Button{show=true}label:{
+            HStack(spacing:14){
+                Image(systemName:"questionmark.circle.fill").font(.title2).foregroundStyle(sea)
+                VStack(alignment:.leading,spacing:4){
+                    Text("Help").font(.headline)
+                    Text("Search guides, forms and DocuSign").font(.caption).foregroundStyle(quiet)
+                }
+                Spacer();Image(systemName:"chevron.right").foregroundStyle(quiet)
+            }.contentShape(Rectangle())
+        }.sheet(isPresented:$show){
+            HelpDesk().environmentObject(d).preferredColorScheme(.dark).tint(sea)
+                .overlay{if d.locked || !d.connected || scene == .background {Shield().environmentObject(d)}}
+        }
+        #if targetEnvironment(simulator)
+        .task{if ProcessInfo.processInfo.arguments.contains("--helpdesk"){show=true}}
+        #endif
+    }
+}
+private struct HelpTopic:Identifiable{
+    let icon,title,body:String
+    var id:String{title}
+    init(_ icon:String,_ title:String,_ body:String){self.icon=icon;self.title=title;self.body=body}
+    static let topics=[
+        HelpTopic("signature","Request signatures with DocuSign","Open Services → Forms & DocuSign. Choose a job or the blank client form. In a job, select Report, Proposal or Invoice. Confirm From, then tap DocuSign. Review the PDF, tap Continue to DocuSign and save to Files.\n\nOpen DocuSign, attach that PDF to a new envelope and add the correct recipients. Position the signing and date fields. Review before sending. No file is uploaded automatically.\n\nReturn to the job, enter only the envelope ID and status, then tap Save. Check status in DocuSign and update it manually. Never paste signing links into the CRM."),
+        HelpTopic("person.crop.circle","Choose who a PDF is from","Choose the sender under From. Expand the name to change the display name, title, email or phone. Custom starts blank. Selecting another sender resets the fields to that sender’s defaults. The assigned job owner stays unchanged.\n\nTap Save in a job to reuse those details for its documents. A blank client request uses a separate sender choice for that export. Changing From does not change your email account or DocuSign login."),
+        HelpTopic("doc.text","Client request form","Go to Services → Forms & DocuSign. Select a sender, then Preview client request form. Share the blank PDF for the client to fill in a PDF reader or print it. The preview itself does not save typed answers. Collect and store the returned form separately."),
+        HelpTopic("doc.richtext","Reports, proposals and invoices","Choose a job and set the document type. Expand Document details to enter dates and the client address. Reports use scope, findings and next steps. Add the checklist if appropriate. Proposals include scope, deliverables, fees and acceptance. Invoices use the service details, fees and payment instructions.\n\nEnter tax as a CAD amount, not a percentage. Confirm the tax label, dates, business name, scope and totals before sharing. Use one job per billing engagement. The document reference uses the job number. Sales pipeline amounts stay separate."),
+        HelpTopic("pencil.tip","Sign in person","Open Preview → Sign. The client can read the approval statement, enter their name and title, and draw a signature. Save or share the signed copy before leaving. Signatures are embedded only in that copy. The app does not verify identity or sync signed documents. An invoice signature acknowledges receipt only."),
+        HelpTopic("case.fill","Create and manage jobs","Choose Services → New job and select a client. Choose a checklist, assign a teammate, set the status and schedule an appointment in your local time. Add findings, then tap Save. Opening a preview does not save your edits.\n\nUse Mine to see your jobs. Done and Cancelled appear under Show closed. Export completed records before removal. Deleting a saved job affects both phones."),
+        HelpTopic("shield.lefthalf.filled","Security Tools and imports","Open Security Tools from a job to add an approved summary to findings. Save the job to sync. Services → Tools is for a stand-alone review. Only the summary you add goes into the job. Keep credentials and original evidence out of the CRM.\n\nEmail Shield reads one DMARC XML or XML.gz report. Extract ZIP files first. Account reviews take UTF-8 CSV files with one row per account. For Microsoft use isMfaRegistered. For Google use is_2sv_enrolled and optionally is_2sv_enforced. Use true or false. The limit is 4 MB. Registration alone does not prove enforcement.\n\nInsurance readiness records evidence status. It does not certify eligibility."),
+        HelpTopic("clock","Quick tools and incident planning","In Services → Tools, scroll below the four reviews. Email summarizes one supplied Authentication-Results header. Backup compares the time since a successful backup with a chosen target. Incident schedules check-ins for 72 hours. MFA calculates coverage from two counts. These tools work with the supplied data only."),
+        HelpTopic("chart.bar.fill","Dashboard, pipeline and regions","Overview shows follow-ups and open work. Pipeline groups sales by stage. Tap a stage or region to filter leads. Use the filters to narrow by owner or priority. A won sale does not by itself create a job."),
+        HelpTopic("person.2.fill","Leads and follow-ups","Use + to add a lead. Choose priority, owner, region and stage. Set a follow-up date for your next action. Save before opening jobs. Swipe left to archive. Restore in Settings → Archived leads. Archiving hides associated jobs. Do not contact disables contact and sharing actions.\n\nSettings → Follow-up reminders uses the phone’s local time for assigned lead reminders. Job appointments are separate."),
+        HelpTopic("envelope.fill","English and French email","Open Email templates in Settings or on a lead. Choose a language and recipient, review the personalized greeting and signature, then copy the draft or review it in your mail app. Verify the From account. Mark the lead Sent only after sending."),
+        HelpTopic("arrow.triangle.2.circlepath","Sync, conflicts and storage","While open, the app checks for changes about every 15 seconds. Tap Sync now in Settings. Wait for zero pending edits before installing updates, switching phones or disconnecting. Use the latest version on both phones.\n\nA conflict is resolved for an entire lead, including all jobs. Preserve any needed notes before choosing the phone or team version. If a record becomes too large, export completed work before removing old jobs or shortening entries. Signed PDFs remain separate."),
+        HelpTopic("lock.fill","Pairing and device security","Use your own work account to get a one-time code. Only one phone per account can be paired. A new pairing replaces the previous phone. In Settings enable Face ID or passcode. Disconnect removes the local copy after sync. To revoke a lost phone, open the pairing page from another device. Revocation stops future sync but cannot erase offline copies.")
+    ]
+}
+private struct HelpDesk:View{
+    @Environment(\.dismiss) var dismiss
+    @State private var query=""
+    var matches:[HelpTopic] {
+        HelpTopic.topics.filter{query.isEmpty || ($0.title+" "+$0.body).localizedCaseInsensitiveContains(query)}
+    }
+    var body:some View{
+        NavigationStack{
+            List{
+                Section{
+                    ForEach(matches){topic in
+                        NavigationLink{
+                            ScrollView{
+                                VStack(alignment:.leading,spacing:20){
+                                    Image(systemName:topic.icon).font(.largeTitle).foregroundStyle(sea)
+                                    Text(topic.title).font(.title.bold())
+                                    Text(topic.body).lineSpacing(5).textSelection(.enabled)
+                                }.padding(22).frame(maxWidth:.infinity,alignment:.leading)
+                            }.background(ink).navigationTitle("Help").navigationBarTitleDisplayMode(.inline)
+                        }label:{Label(topic.title,systemImage:topic.icon).padding(.vertical,6)}
+                    }
+                    if matches.isEmpty{Text("No matching guides. Try “sync” or “invoice”.").foregroundStyle(quiet)}
+                }header:{Text("Guides available offline")}
+                .listRowBackground(panel)
+            }.scrollContentBackground(.hidden).background(ink)
+            .navigationTitle("Help").searchable(text:$query,prompt:"Search help")
+            .toolbar{ToolbarItem(placement:.confirmationAction){Button("Done"){dismiss()}}}
+            #if targetEnvironment(simulator)
+            .task{if ProcessInfo.processInfo.arguments.contains("--helpdesk"){await readyForCapture("Help")}}
+            #endif
+        }
+    }
+}
+
 private extension Lead {
     func summaryForConflict(_ key:String)->String {
         guard key=="jobs",let list=jobs else{return self[key].isEmpty ? "—":self[key]}
         if list.isEmpty{return "No jobs"}
         return list.map{j in
-            [j.title,j.state,j.owner,j.when,j.scope,j.findings,j.next,j.fee,j.tax,j.terms,j.envelopeID ?? "",j.envelopeState ?? "",j.checked.map{String($0+1)}.joined(separator:",")].filter{!$0.isEmpty}.joined(separator:" · ")
+            [j.title,j.state,j.owner,j.when,j.scope,j.findings,j.next,j.fee,j.tax,j.terms,j.envelopeID ?? "",j.envelopeState ?? "",j.sender?.label ?? "",j.checked.map{String($0+1)}.joined(separator:",")].filter{!$0.isEmpty}.joined(separator:" · ")
         }.joined(separator:"\n")
     }
 }
