@@ -10,7 +10,7 @@ build_app() {
     mkdir -p "$app"
     xcrun --sdk "$sdk" swiftc -parse-as-library -swift-version 5 -O \
         -target "$target" -sdk "$sdk_path" -module-name LeadDesk \
-        LeadDesk.swift -o "$app/LeadDesk"
+        LeadDesk.swift -o "$app/LeadDesk" 2> diagnostics.txt || { head -100 diagnostics.txt; cp diagnostics.txt output/; exit 1; }
     python3 - "$app" "$platform" "$bundle" <<'PY'
 import pathlib, plistlib, sys
 app, platform, bundle = sys.argv[1:]
@@ -21,13 +21,14 @@ metadata = {
     'CFBundleDisplayName': 'Live Leads',
     'CFBundlePackageType': 'APPL',
     'CFBundleInfoDictionaryVersion': '6.0',
-    'CFBundleVersion': '3',
-    'CFBundleShortVersionString': '1.2',
+    'CFBundleVersion': '4',
+    'CFBundleShortVersionString': '2.0',
     'MinimumOSVersion': '16.0',
     'CFBundleSupportedPlatforms': [platform],
     'UIDeviceFamily': [1],
     'LSRequiresIPhoneOS': True,
     'UILaunchScreen': {},
+    'NSFaceIDUsageDescription':'Use Face ID to unlock your saved leads.',
     'UIApplicationSceneManifest': {'UIApplicationSupportsMultipleScenes': False, 'UISceneConfigurations': {}},
     'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait'],
 }
@@ -55,17 +56,22 @@ for runtime in sorted(devices, reverse=True):
             break
 ')
 test -n "$device"
-xcrun simctl bootstatus "$device" -b
+xcrun simctl bootstatus "$device" -b >sim.log || { tail -n 6 sim.log; exit 1; }
 xcrun simctl install "$device" Simulator/LeadDesk.app
 check_screen() {
     local name="$1"
     shift
     local pid
     pid=$(xcrun simctl launch --terminate-running-process "$device" "$bundle" "$@" | awk 'END {print $NF}')
-    sleep 6
+    sleep 8
     kill -0 "$pid"
     xcrun simctl io "$device" screenshot "output/$name.png"
     kill -0 "$pid"
 }
-check_screen Home
-check_screen Workspace --test-workspace
+check_screen Pair
+check_screen Dashboard --demo 0
+check_screen Leads --demo 1
+check_screen Regions --demo 2
+check_screen Pipeline --demo 3
+check_screen Settings --demo 4
+check_screen Editor --demo 1 --edit
