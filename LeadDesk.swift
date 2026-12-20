@@ -1,3 +1,5 @@
+import CoreTransferable
+import UniformTypeIdentifiers
 import SwiftUI
 import Foundation
 import Security
@@ -176,6 +178,7 @@ enum Remote {
     @Published var locked=UserDefaults.standard.bool(forKey:"lock")
     @Published var reminders=UserDefaults.standard.bool(forKey:"reminders")
     @Published var tab=0
+    @Published var workClient=""
     @Published var scope="All"
     @Published var region=""
     @Published var phase=""
@@ -351,20 +354,20 @@ enum Remote {
     }
 }
 
-private let ink=Color(red:0.029,green:0.068,blue:0.126)
-private let panel=Color(red:0.072,green:0.129,blue:0.202)
-private let sea=Color(red:0.34,green:0.93,blue:0.78)
-private let blue=Color(red:0.39,green:0.71,blue:1)
+private let ink=Color(red:0.021,green:0.044,blue:0.048)
+private let panel=Color(red:0.059,green:0.101,blue:0.104)
+private let sea=Color(red:0.27,green:0.97,blue:0.61)
+private let blue=Color(red:0.53,green:0.79,blue:0.96)
 private let peach=Color(red:1,green:0.66,blue:0.43)
-private let quiet=Color(red:0.65,green:0.73,blue:0.81)
+private let quiet=Color(red:0.66,green:0.74,blue:0.75)
 private func hue(_ row:Lead) -> Color {[peach,blue,quiet,quiet][row.rank]}
 private func dollars(_ value:Double)->String{value.formatted(.currency(code:"CAD").locale(Locale(identifier:"en_CA")).precision(.fractionLength(0...2)))}
 private func total(_ list:[Lead],_ field:String)->Double { list.reduce(0){$0+(Double($1[field]) ?? 0)} }
 private extension View {
     func card(_ fill:Color=panel) -> some View {
-        padding(17).frame(maxWidth:.infinity,alignment:.leading).background(fill,in:RoundedRectangle(cornerRadius:21,style:.continuous))
+        padding(17).frame(maxWidth:.infinity,alignment:.leading).background(fill,in:RoundedRectangle(cornerRadius:19,style:.continuous)).overlay(RoundedRectangle(cornerRadius:19).stroke(Color.white.opacity(0.07),lineWidth:0.8))
     }
-    func eyebrow()->some View{font(.caption.weight(.semibold)).tracking(1.3).foregroundStyle(quiet).textCase(.uppercase)}
+    func eyebrow()->some View{font(.system(.caption,design:.monospaced,weight:.semibold)).tracking(1.3).foregroundStyle(quiet).textCase(.uppercase)}
     func primaryButton()->some View {font(.headline).frame(maxWidth:.infinity,minHeight:52).foregroundStyle(ink).background(sea,in:RoundedRectangle(cornerRadius:15))}
 }
 @main struct LeadDesk:App {
@@ -380,6 +383,7 @@ private extension View {
             .sheet(item:$d.edit){ row in Editor(row:row).environmentObject(d).tint(sea).preferredColorScheme(.dark)
                 .overlay{if d.locked || scene == .background {Shield().environmentObject(d)}} }
             .overlay {if d.locked || scene == .background {Shield()} }
+            .onChange(of:d.connected){if !$0 {d.edit=nil}}
             .environmentObject(d).tint(sea).preferredColorScheme(.dark)
             .alert("Team leads",isPresented:Binding(get:{d.errorMessage != nil && d.edit==nil},set:{if !$0 {d.errorMessage=nil}})){
                 Button("OK"){d.errorMessage=nil}
@@ -405,7 +409,7 @@ private struct Shield:View {
         ZStack{
             ink.ignoresSafeArea()
             VStack(spacing:24){
-                Image(systemName:"lock.shield.fill").font(.system(size:65)).foregroundStyle(sea)
+                Brand(size:90)
                 Text(Team.name).font(.largeTitle.bold())
                 Button("Unlock"){Task{await d.unlock()}}.buttonStyle(.borderedProminent)
             }
@@ -418,7 +422,7 @@ private struct PairScreen:View {
     var body:some View{
         ScrollView{
             VStack(alignment:.leading,spacing:23){
-                Label(Team.name,systemImage:"shield.lefthalf.filled").font(.title2.bold()).foregroundStyle(sea)
+                HStack{Brand(size:58);Text(Team.name).font(.title2.bold())}.foregroundStyle(sea)
                 Spacer(minLength:38)
                 Text("Connect this iPhone").font(.largeTitle.bold())
                 Text("Sign in with your work account, copy the one-time code, then come back here.").foregroundStyle(quiet)
@@ -448,7 +452,7 @@ private struct Root:View{
             Dashboard().tabItem{Label("Dashboard",systemImage:"square.grid.2x2.fill")}.tag(0)
             LeadList().tabItem{Label("Leads",systemImage:"person.2.fill")}.tag(1)
             Regions().tabItem{Label("Regions",systemImage:"map.fill")}.tag(2)
-            Pipeline().tabItem{Label("Pipeline",systemImage:"chart.bar.fill")}.tag(3)
+            WorkDesk().tabItem{Label("Services",systemImage:"case.fill")}.tag(3)
             SettingsView().tabItem{Label("Settings",systemImage:"gearshape.fill")}.tag(4)
         }
         .confirmationDialog(d.archiveRequest?.archived==true ? "Restore lead?" : "Archive lead for the team?",isPresented:Binding(get:{d.archiveRequest != nil},set:{if !$0{d.archiveRequest=nil}}),titleVisibility:.visible,presenting:d.archiveRequest){ row in
@@ -527,13 +531,22 @@ private struct Metric:View{
     }
 }
 private struct Dashboard:View {
+    @State private var pipeline=false
+    var body:some View {
+        VStack(spacing:0) {
+            Picker("Dashboard",selection:$pipeline){Text("Overview").tag(false);Text("Pipeline").tag(true)}.pickerStyle(.segmented).padding(.horizontal,19).padding(.vertical,6)
+            if pipeline {Pipeline()} else {Overview()}
+        }.background(ink)
+    }
+}
+private struct Overview:View {
     @EnvironmentObject var d:Desk
     var won:[Lead]{d.rows.filter{$0["stage"]=="Won"}}
     var body:some View {
         Page(title:"Hi, \(d.person)"){
             VStack(alignment:.leading,spacing:16){
                 HStack{
-                    Label(Team.name,systemImage:"shield.lefthalf.filled").font(.subheadline.bold()).foregroundStyle(sea)
+                    HStack(spacing:9){Brand();Text(Team.name).font(.headline.bold())}.foregroundStyle(sea)
                     Spacer()
                     Text(Date(),format:.dateTime.weekday(.abbreviated).month(.abbreviated).day()).font(.caption.weight(.medium))
                 }
@@ -556,11 +569,12 @@ private struct Dashboard:View {
                     Spacer()
                     Text("\(dollars(total(won,"monthly")))/mo").lineLimit(1).minimumScaleFactor(0.6)
                 }.font(.caption.weight(.semibold))
-            }.padding(21).background(LinearGradient(colors:[Color(red:0.055,green:0.28,blue:0.30),panel],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:25))
+            }.padding(21).background(LinearGradient(colors:[Color(red:0.035,green:0.24,blue:0.162),panel],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:25))
             HStack(spacing:12){
                 Button{d.show()}label:{Metric(value:"\(d.rows.count)",label:"Active leads",icon:"person.2.fill")}
                 Button{d.show(level:"High")}label:{Metric(value:"\(d.rows.filter{$0.rank==0}.count)",label:"High priority",icon:"flag.fill",color:peach)}
             }
+            WorkSummary()
             if !d.book.conflicts.isEmpty {
                 Button{d.tab=4}label:{Label("Review conflicting edits",systemImage:"exclamationmark.triangle").foregroundStyle(peach).card()}
             }
@@ -793,6 +807,20 @@ private struct Editor:View {
                     pick("Owner","owner",Team.owners)
                     pick("Region","territory",Team.regions)
                 }.listRowBackground(panel)
+                if !row.rev.isEmpty && !row.archived {
+                    Section {
+                        Button {
+                            d.workClient=row.id
+                            d.tab=3
+                            d.edit=nil
+                        } label: {
+                            Label("View jobs & documents",systemImage:"case.fill")
+                        }.disabled(row != (d.book.pending[row.id] ?? d.book.team[row.id]))
+                        if row != (d.book.pending[row.id] ?? d.book.team[row.id]) {
+                            Text("Save changes and reopen the client first.").font(.caption).foregroundStyle(quiet)
+                        }
+                    }.listRowBackground(panel)
+                }
                 Section("Follow-up"){
                     Toggle("Do not contact",isOn:Binding(get:{row.blocked},set:{row["block"]=$0 ? "Yes":"No"})).disabled(row["stage"]=="Do not contact")
                     if !row.blocked {day("Set follow-up","date");field("Next action","action")}
@@ -852,9 +880,9 @@ private struct Conflict:View {
             Text(mine.name).font(.headline)
             Text("Choose which full record to keep.").font(.footnote).foregroundStyle(quiet)
             ForEach(differences,id:\.self){key in
-                Text(key.capitalized).eyebrow()
-                Text("Phone · \(mine[key].isEmpty ? "—":mine[key])")
-                Text("Team · \(other[key].isEmpty ? "—":other[key])").foregroundStyle(quiet)
+                Text(key=="jobs" ? "Service jobs":key.capitalized).eyebrow()
+                Text("Phone · \(mine.summaryForConflict(key))")
+                Text("Team · \(other.summaryForConflict(key))").foregroundStyle(quiet)
             }
             if mine.archived != other.archived {Text(mine.archived ? "Archived on phone":"Archived by team")}
             HStack{
@@ -892,7 +920,7 @@ private struct SettingsView:View{
             }.card()
             Button{d.show("Archive")}label:{Label("Archived leads",systemImage:"archivebox").card()}
             Button("Disconnect this iPhone"){leave=true}.foregroundStyle(peach).disabled(d.busy || !d.book.pending.isEmpty)
-            Text("Version 2.1 · Native iPhone").font(.caption).foregroundStyle(quiet)
+            Text("Version 3.0 · Native iPhone").font(.caption).foregroundStyle(quiet)
         }.confirmationDialog("Revoke this phone and remove its saved copy?",isPresented:$leave,titleVisibility:.visible){
             Button("Disconnect",role:.destructive){Task{await d.disconnect()}}
         }
@@ -913,6 +941,7 @@ extension Desk {
             x["monthly"]="195";x["sales"]="2400";x["quote"]="1500"
             x=x.revised();book.team[x.id]=x
         }
+        if let x=book.records.first(where:{$0.name==names[0]}){book.team[x.id]=testWork(x)}
         let args=ProcessInfo.processInfo.arguments
         if args.contains("--edit"){edit=book.records.first{$0.name==names[0]}}
         if let i=args.firstIndex(of:"--demo"),i+1<args.count {tab=Int(args[i+1]) ?? 0}
@@ -1249,8 +1278,7 @@ private struct MailLibrary:View {
         }
         .background(ink.ignoresSafeArea()).tint(sea).preferredColorScheme(.dark)
         .overlay{if d.locked || scene != .active {Shield()}}
-        .alert(french ? "Impossible d’ouvrir le courriel":"Mail app unavailable",isPresented:$failed){Button("OK"){}}
-        message:{Text(french ? "Copiez l’objet et le message dans votre application de courriel.":"Copy the subject and message into your email app.")}
+        .alert(french ? "Impossible d’ouvrir le courriel":"Mail app unavailable",isPresented:$failed){Button("OK"){}} message:{Text(french ? "Copiez l’objet et le message dans votre application de courriel.":"Copy the subject and message into your email app.")}
         .onAppear{
             guard !initialized else{return}
             initialized=true
@@ -1302,3 +1330,701 @@ private struct MailLibrary:View {
     }
 }
 #endif
+
+import PDFKit
+
+private struct Service: Codable, Identifiable {
+    var id:String
+    var title:String
+    var tasks:[String]
+    static let catalog:[Service] = {
+        if let url=Bundle.main.url(forResource:"Services",withExtension:"json"),
+           let data=try? Data(contentsOf:url),let list=try? JSONDecoder().decode([Service].self,from:data), !list.isEmpty{return list}
+        return [Service(id:"review",title:"Account review",tasks:["Confirm the request","Record decisions","Agree on next steps"]),
+                Service(id:"support",title:"Client support",tasks:["Confirm scope","Record outcome"])]
+    }()
+}
+private struct Job:Codable,Identifiable,Equatable {
+    var id=UUID().uuidString
+    var title=Service.catalog[0].title
+    var tasks=Service.catalog[0].tasks
+    var checked:[Int]=[]
+    var state="Open"
+    var owner=""
+    var start:Date?
+    var scope=""
+    var findings=""
+    var next=""
+    var fee=""
+    var tax=""
+    var terms=""
+    var created=Date()
+    var number:String {String(id.prefix(8)).uppercased()}
+    var active:Bool {state != "Done" && state != "Cancelled"}
+    var when:String {start?.formatted(date:.abbreviated,time:.shortened) ?? "Unscheduled"}
+    var amount:Int? {
+        guard let a=Self.cents(fee),let b=Self.cents(tax.isEmpty ? "0":tax) else{return nil}
+        return a+b
+    }
+    static func cents(_ s:String)->Int? {
+        let text=s.replacingOccurrences(of:",",with:".")
+        guard text.range(of:"^[0-9]{1,8}([.][0-9]{1,2})?$",options:.regularExpression) != nil else{return nil}
+        let parts=text.components(separatedBy:".")
+        return (Int(parts[0]) ?? 0)*100+(Int(((parts.count>1 ? parts[1]:"")+"00").prefix(2)) ?? 0)
+    }
+    static func money(_ cents:Int)->String {String(format:"CAD %d.%02d",cents/100,cents%100)}
+    var valid:Bool {!title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && ((fee.isEmpty && tax.isEmpty) || amount != nil)}
+}
+private extension Lead {
+    var jobs:[Job]? {
+        if self["jobs"].isEmpty {return []}
+        return try? JSONDecoder().decode([Job].self,from:Data(self["jobs"].utf8))
+    }
+    func updating(_ work:Job,remove:Bool=false)throws -> Lead {
+        guard var list=jobs else {throw Failure("Update the app to read this client’s work.")}
+        list.removeAll{$0.id==work.id}
+        if !remove {list.append(work)}
+        var result=self
+        let encoder=JSONEncoder()
+        encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
+        result["jobs"]=String(decoding:try encoder.encode(list),as:UTF8.self)
+        guard try encoder.encode(result).count<8100 else {throw Failure("This client’s shared record is nearly full. Export completed jobs to PDF and remove old jobs, or shorten the notes before saving.")}
+        return result
+    }
+}
+private struct Ticket:Identifiable {
+    let client:Lead
+    var job:Job
+    var id:String {job.id}
+    var isNew:Bool {!(client.jobs ?? []).contains{$0.id==job.id}}
+    init(_ lead:Lead,_ job:Job?=nil,who:String=""){
+        client=lead
+        self.job=job ?? Job(owner:who.isEmpty ? lead["owner"]:who)
+    }
+}
+private extension Desk {
+    var tickets:[Ticket] {rows.flatMap{x in (x.jobs ?? []).map{Ticket(x,$0)}}.sorted{
+        ($0.job.start ?? Date.distantFuture,$0.client.name) < ($1.job.start ?? Date.distantFuture,$1.client.name)
+    }}
+    var openWork:[Ticket] {tickets.filter{$0.job.active}}
+}
+private struct Brand:View {
+    var size:CGFloat=38
+    var body:some View {
+        if let logo=UIImage(named:"Brand.png"){
+            Image(uiImage:logo).resizable().scaledToFit().frame(width:size,height:size).clipShape(RoundedRectangle(cornerRadius:size*0.23))
+        }else{Image(systemName:"shield.lefthalf.filled").font(.system(size:size*0.8)).foregroundStyle(sea)}
+    }
+}
+private struct WorkSummary:View {
+    @EnvironmentObject var d:Desk
+    var body:some View {
+        let jobs=d.openWork
+        Button{d.tab=3}label:{
+            HStack(spacing:14){
+                Image(systemName:"case.fill").font(.title2).foregroundStyle(sea)
+                VStack(alignment:.leading,spacing:5){
+                    Text("\(jobs.count) open jobs").font(.headline)
+                    if let first=jobs.first(where:{$0.job.start != nil}){
+                        Text(first.client.name+" · "+first.job.when).lineLimit(2).font(.caption).foregroundStyle(quiet)
+                    }else{Text("Schedule work or prepare a PDF").font(.caption).foregroundStyle(quiet)}
+                }
+                Spacer()
+                Image(systemName:"arrow.up.right").foregroundStyle(sea)
+            }.card()
+        }
+    }
+}
+private struct WorkDesk:View {
+    @EnvironmentObject var d:Desk
+    @Environment(\.scenePhase) var scene
+    @State private var mode=0
+    @State private var filter=""
+    @State private var mine=false
+    @State private var ticket:Ticket?
+    @State private var history=false
+    @State private var selectedClient=""
+    private var selected:Lead? {d.rows.first{$0.id==selectedClient}}
+    private func showClient(){
+        guard !d.workClient.isEmpty else{return}
+        selectedClient=d.workClient
+        d.workClient=""
+        mode=0;filter="";mine=false;history=false
+    }
+    var body:some View {
+        ScrollView{
+            VStack(alignment:.leading,spacing:17){
+                HStack{
+                    VStack(alignment:.leading,spacing:4){
+                        Text("Services").font(.largeTitle.bold())
+                        Text(d.summary).font(.caption).foregroundStyle(quiet)
+                    }
+                    Spacer()
+                    Button{
+                        if let client=selected,mode==0{ticket=Ticket(client,who:d.person)}
+                        else{mode=1;filter="";mine=false}
+                    }label:{Label("New job",systemImage:"plus").font(.subheadline.bold()).padding(12).foregroundStyle(ink).background(sea,in:Capsule())}
+                }
+                Picker("Workspace",selection:$mode){
+                    Text("Jobs").tag(0);Text("Clients").tag(1);Text("Tools").tag(2)
+                }.pickerStyle(.segmented)
+                if mode==2 {FieldTools()}
+                else {
+                    if let client=selected,mode==0 {
+                        Button{selectedClient=""}label:{
+                            HStack{Text(client.name).bold();Spacer();Image(systemName:"xmark.circle.fill")}.foregroundStyle(sea).card()
+                        }.accessibilityLabel("Clear client filter for "+client.name)
+                    }
+                    HStack{
+                        Image(systemName:"magnifyingglass").foregroundStyle(quiet)
+                        TextField("Client, town or service",text:$filter)
+                        if !filter.isEmpty{Button{filter=""}label:{Image(systemName:"xmark.circle.fill")}}
+                    }.padding(13).background(panel,in:RoundedRectangle(cornerRadius:14))
+                    HStack{
+                        Button{mine.toggle()}label:{Label("Mine",systemImage:mine ? "checkmark.circle.fill":"circle").foregroundStyle(mine ? sea:quiet)}
+                        Spacer()
+                        if mode==0 {Button{history.toggle()}label:{Text(history ? "Show open":"Show closed").foregroundStyle(sea)}}
+                        else {Button{d.add()}label:{Label("Add client",systemImage:"person.badge.plus").foregroundStyle(sea)}}
+                    }.font(.subheadline.weight(.medium))
+                    if mode==0 {jobs}else{clients}
+                }
+            }.padding(19)
+        }.background(ink).refreshable{await d.sync()}.buttonStyle(.plain)
+        .onAppear{showClient()}
+        .onChange(of:d.workClient){_ in showClient()}
+        .onChange(of:mode){if $0==1{selectedClient=""}}
+        .sheet(item:$ticket){t in
+            JobEditor(ticket:t,job:t.job).environmentObject(d).preferredColorScheme(.dark).tint(sea)
+                .overlay{if d.locked || !d.connected || scene == .background {Shield().environmentObject(d)}}
+        }
+        #if targetEnvironment(simulator)
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("--work") else{return}
+            await readyForCapture("Jobs")
+            mode=2
+            await readyForCapture("Tools")
+            mode=0
+            ticket=d.openWork.first
+        }
+        #endif
+    }
+    private func matches(_ x:Lead)->Bool {
+        filter.isEmpty || [x.name,x["town"],x["territory"],x["service"]].contains{$0.localizedCaseInsensitiveContains(filter)}
+    }
+    private var clients:some View {
+        let list=d.rows.filter{x in
+            if mine && x["owner"] != d.person {return false}
+            return matches(x) || (x.jobs ?? []).contains{j in j.title.localizedCaseInsensitiveContains(filter)}
+        }.sorted{a,b in
+            if (a["stage"]=="Won") != (b["stage"]=="Won") {return a["stage"]=="Won"}
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+        return LazyVStack(alignment:.leading,spacing:10){
+            Text("Select a client to start a job").eyebrow()
+            if list.isEmpty{Text("No matches. Try another name.").foregroundStyle(quiet)}
+            ForEach(list){x in
+                Button{ticket=Ticket(x,who:d.person)}label:{
+                    HStack{
+                        VStack(alignment:.leading,spacing:5){
+                            Text(x.name).font(.headline)
+                            Text([x["town"],x.blocked ? "Do not contact":x["stage"],"\(x.jobs?.count ?? 0) jobs"].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(quiet)
+                        }
+                        Spacer()
+                        Image(systemName:"plus.circle").foregroundStyle(sea).font(.title2)
+                    }.card()
+                }.disabled(x.jobs==nil)
+            }
+        }
+    }
+    private var jobs:some View {
+        let only=selected?.id
+        let list=d.tickets.filter{t in
+            if let id=only,id != t.client.id{return false}
+            return t.job.active != history && (!mine || t.job.owner==d.person) && (matches(t.client) || t.job.title.localizedCaseInsensitiveContains(filter))
+        }
+        return LazyVStack(alignment:.leading,spacing:13){
+            Text("\(history ? "Closed":"Open") jobs  /  \(list.count)").eyebrow()
+            if d.rows.contains(where:{$0.jobs==nil}) {Text("Some jobs need a newer app version.").foregroundStyle(peach)}
+            if list.isEmpty {
+                VStack(alignment:.leading,spacing:14){
+                    Image(systemName:"calendar.badge.plus").font(.largeTitle).foregroundStyle(sea)
+                    Text("No jobs in this view").font(.title3.bold())
+                    Text("Choose a client to schedule an appointment, prepare a proposal or start a review.").foregroundStyle(quiet)
+                    if let client=selected {
+                        Button{ticket=Ticket(client,who:d.person)}label:{Text("New job").primaryButton()}
+                    }else{
+                        Button{mode=1;filter=""}label:{Text("Choose client").primaryButton()}
+                    }
+                }.card()
+            }
+            ForEach(list){t in
+                let j=t.job
+                Button{ticket=t}label:{
+                    VStack(alignment:.leading,spacing:12){
+                        HStack{
+                            Text(j.state.uppercased()).font(.caption2.bold()).tracking(1.1).foregroundStyle(j.state=="Waiting" ? peach:sea)
+                            Spacer()
+                            Text(j.owner).font(.caption.bold()).foregroundStyle(quiet)
+                        }
+                        Text(t.client.name).font(.title3.bold())
+                        Text(j.title).font(.subheadline).foregroundStyle(quiet)
+                        ProgressView(value:Double(j.checked.count),total:Double(max(1,j.tasks.count))).tint(sea)
+                        HStack{
+                            Label(j.when,systemImage:"clock").foregroundStyle(j.active && (j.start ?? Date.distantFuture)<Date() ? peach:quiet)
+                            Spacer()
+                            Text("\(j.checked.count)/\(j.tasks.count)").foregroundStyle(quiet)
+                            Image(systemName:"chevron.right").foregroundStyle(sea)
+                        }.font(.caption.weight(.medium))
+                    }.card()
+                }
+            }
+        }
+    }
+}
+
+private struct JobEditor:View {
+    @EnvironmentObject var d:Desk
+    @Environment(\.dismiss) var dismiss
+    let ticket:Ticket
+    @State var job:Job
+    @State private var remove=false
+    @State private var doc="Report"
+    @State private var export=false
+    @State private var failure=""
+    @State private var chosen=""
+    @State private var reset=false
+    @State private var confirmCancel=false
+    private var client:Lead {ticket.client}
+    private var current:Lead? {d.book.pending[client.id] ?? d.book.team[client.id]}
+    private var shared:Bool {current?.rev==client.rev && d.connected && !d.locked}
+    private var canExport:Bool {shared && job.valid && !client.blocked && (doc=="Report" || job.amount != nil)}
+    func commit(_ deleting:Bool=false){
+        guard shared else {failure="This record changed. Copy new notes and reopen the job to review the latest version.";return}
+        do{
+            let changed=try client.updating(job,remove:deleting)
+            if d.save(changed){dismiss()}
+            else{failure=d.errorMessage ?? "Save failed";d.errorMessage=nil}
+        }catch{failure=error.localizedDescription}
+    }
+    private func applyService(){
+        guard let s=Service.catalog.first(where:{$0.id==chosen}) else{return}
+        job.title=s.title;job.tasks=s.tasks;job.checked=[]
+    }
+    private var overview:some View {
+        Section{
+            VStack(alignment:.leading,spacing:7){
+                Text(client.name).font(.title2.bold())
+                Text("JOB  /  "+job.number).font(.caption.monospaced()).foregroundStyle(sea)
+            }.padding(.vertical,4)
+            Menu{
+                ForEach(Service.catalog){s in
+                    Button(s.title){chosen=s.id;if job.checked.isEmpty{applyService()}else{reset=true}}
+                }
+            }label:{Label("Choose service checklist",systemImage:"list.bullet.rectangle").foregroundStyle(sea)}
+            .confirmationDialog("Replace the checklist and clear its progress?",isPresented:$reset,titleVisibility:.visible){
+                Button("Replace checklist"){applyService()}
+            }
+            TextField("Service name",text:$job.title,axis:.vertical).font(.headline)
+            Picker("Assigned to",selection:$job.owner){ForEach(Team.owners,id:\.self){Text($0).tag($0)}}
+            Picker("Status",selection:$job.state){ForEach(["Open","In progress","Waiting","Done","Cancelled"],id:\.self){Text($0).tag($0)}}
+            Toggle("Appointment",isOn:Binding(get:{job.start != nil},set:{job.start=$0 ? Date():nil}))
+            if job.start != nil {
+                DatePicker("Local time",selection:Binding(get:{job.start ?? Date()},set:{job.start=$0}))
+                Text(TimeZone.current.identifier).font(.caption).foregroundStyle(quiet)
+            }
+        }.listRowBackground(panel)
+    }
+    @ViewBuilder private var progress:some View {
+        Section{
+            ForEach(job.tasks.indices,id:\.self){i in
+                let done=job.checked.contains(i)
+                Button{
+                    if done {job.checked.removeAll{$0==i}}else{job.checked.append(i)}
+                }label:{
+                    HStack(alignment:.top,spacing:12){
+                        Image(systemName:done ? "checkmark.circle.fill":"circle").foregroundStyle(done ? sea:quiet)
+                        Text(job.tasks[i]).foregroundStyle(done ? quiet:Color.white)
+                    }.padding(.vertical,3)
+                }
+            }
+        }header:{Text("Checklist · \(job.checked.count) of \(job.tasks.count)")}
+        .listRowBackground(panel)
+        Section{
+            TextField("Agreed scope",text:$job.scope,axis:.vertical).lineLimit(2...8)
+            TextField("Findings and work completed",text:$job.findings,axis:.vertical).lineLimit(2...8)
+            TextField("Next steps and owner",text:$job.next,axis:.vertical).lineLimit(2...8)
+        }header:{Text("Client report")}footer:{Text("These notes sync with your team. Leave out passwords, keys and private incident evidence.")}
+        .listRowBackground(panel)
+    }
+    @ViewBuilder private var documents:some View {
+        Section{
+            HStack{Text("Service fee");Spacer();TextField("CAD",text:$job.fee).keyboardType(.decimalPad).multilineTextAlignment(.trailing)}
+            HStack{Text("Tax amount");Spacer();TextField("CAD",text:$job.tax).keyboardType(.decimalPad).multilineTextAlignment(.trailing)}
+            if let amount=job.amount {Text("Total  ·  "+Job.money(amount)).font(.headline.monospacedDigit()).foregroundStyle(sea)}
+            else if !job.fee.isEmpty || !job.tax.isEmpty {Text("Enter a fee and optional tax amount with up to two decimals.").foregroundStyle(peach)}
+            TextField("Payment terms, due date or proposal details",text:$job.terms,axis:.vertical).lineLimit(2...5)
+        }header:{Text("Billing · CAD")}footer:{Text("Tax is entered as a dollar amount. Billing does not change the sales pipeline.")}
+        .listRowBackground(panel)
+        Section{
+            Picker("Document",selection:$doc){ForEach(["Report","Proposal","Invoice"],id:\.self){Text($0).tag($0)}}.pickerStyle(.segmented)
+            if client.blocked {Text("Sharing disabled for this contact.").foregroundStyle(peach)}
+            else if !shared {Text("Reopen this client to review the latest changes.").foregroundStyle(peach)}
+            else if doc != "Report" && job.amount==nil {Text("Add the service fee above first.").foregroundStyle(quiet)}
+            NavigationLink(isActive:$export){
+                DocumentDesk(client:client,job:job,kind:doc)
+            }label:{Label("Preview, sign & share PDF",systemImage:"doc.richtext").foregroundStyle(sea)}
+            .disabled(!canExport)
+        }header:{Text("Documents")}footer:{Text("PDFs use the current form. Save the job separately to sync your work.")}
+        .listRowBackground(panel)
+    }
+    var body:some View {
+        NavigationStack{
+            Form{
+                overview
+                progress
+                documents
+                if !ticket.isNew {
+                    Button("Remove job",role:.destructive){remove=true}.listRowBackground(panel)
+                        .confirmationDialog("Delete this job for both teammates?",isPresented:$remove,titleVisibility:.visible){
+                            Button("Delete job",role:.destructive){commit(true)}
+                        }
+                }
+            }.scrollContentBackground(.hidden).background(ink).scrollDismissesKeyboard(.interactively)
+            .navigationTitle(ticket.isNew ? "New job":"Job details").navigationBarTitleDisplayMode(.inline)
+            .toolbar{
+                ToolbarItem(placement:.cancellationAction){Button("Cancel"){if job==ticket.job{dismiss()}else{confirmCancel=true}}}
+                ToolbarItem(placement:.confirmationAction){Button("Save"){commit()}.disabled(!job.valid)}
+            }
+            .confirmationDialog("Discard unsaved changes?",isPresented:$confirmCancel,titleVisibility:.visible){
+                Button("Discard changes",role:.destructive){dismiss()}
+            }
+            .alert("Couldn’t save",isPresented:Binding(get:{!failure.isEmpty},set:{if !$0{failure=""}})){Button("OK"){failure=""}}message:{Text(failure)}
+            #if targetEnvironment(simulator)
+            .task {
+                guard ProcessInfo.processInfo.arguments.contains("--work"), !export else{return}
+                await readyForCapture("Job")
+                export=true
+            }
+            #endif
+        }.interactiveDismissDisabled()
+    }
+}
+
+private struct Autograph:View {
+    @Binding var strokes:[[CGPoint]]
+    @State private var drawing=false
+    var body:some View {
+        Canvas{ctx,size in
+            for stroke in strokes {
+                var p=Path()
+                p.addLines(stroke.map{CGPoint(x:$0.x*size.width,y:$0.y*size.height)})
+                ctx.stroke(p,with:.color(.black),style:StrokeStyle(lineWidth:2.5,lineCap:.round,lineJoin:.round))
+            }
+        }.frame(height:106).frame(maxWidth:.infinity).background(Color.white).clipShape(RoundedRectangle(cornerRadius:12)).contentShape(Rectangle())
+        .overlay{
+            GeometryReader{geo in
+                Color.clear.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged{v in
+                    if !drawing {strokes.append([]);drawing=true}
+                    guard !strokes.isEmpty else{return}
+                    strokes[strokes.count-1].append(CGPoint(x:min(1,max(0,v.location.x/max(1,geo.size.width))),y:min(1,max(0,v.location.y/max(1,geo.size.height)))))
+                }.onEnded{_ in drawing=false})
+            }
+        }.accessibilityLabel("Draw signature")
+    }
+}
+private struct PDFPreview:UIViewRepresentable {
+    let bytes:Data
+    func makeUIView(context:Context)->PDFView {
+        let view=PDFView()
+        view.displayMode = .singlePageContinuous
+        view.autoScales=true
+        view.document=PDFDocument(data:bytes)
+        return view
+    }
+    func updateUIView(_ view:PDFView,context:Context){}
+}
+private struct PDFItem:Transferable {
+    let bytes:Data
+    let name:String
+    static var transferRepresentation:some TransferRepresentation {
+        DataRepresentation(exportedContentType:.pdf){item in item.bytes}.suggestedFileName{$0.name}
+    }
+}
+private struct DocumentDesk:View {
+    @EnvironmentObject var d:Desk
+    let client:Lead
+    let job:Job
+    let kind:String
+    @State private var strokes:[[CGPoint]]=[]
+    @State private var signer=""
+    @State private var signing=false
+    @State private var bytes=Data()
+    @State private var signed=false
+    @State private var stamp=Date()
+    @State private var renderingID=UUID()
+    private var allowed:Bool {
+        let live=d.book.pending[client.id] ?? d.book.team[client.id]
+        return live?.rev==client.rev && live?.blocked==false && d.connected && !d.locked
+    }
+    private func render(_ includeSignature:Bool){
+        signed=includeSignature
+        bytes=JobPDF(client:client,job:job,kind:kind,stamp:stamp,signer:includeSignature ? signer:"",strokes:includeSignature ? strokes:[]).render()
+        renderingID=UUID()
+        signing=false
+    }
+    var body:some View{
+        VStack(spacing:14){
+            if !allowed {Text("Sharing paused. Check your connection and reopen the client.").padding()}
+            else if signing {
+                ScrollView{
+                    VStack(alignment:.leading,spacing:16){
+                        Text(client.name).font(.title2.bold())
+                        Text("I have reviewed this \(kind.lowercased()) for \(job.title) and approve its contents.").font(.headline)
+                        TextField("Signer’s full name",text:$signer).textFieldStyle(.roundedBorder).textContentType(.name)
+                        Autograph(strokes:$strokes)
+                        Button("Clear signature"){strokes=[]}
+                        Text("The signature is included only in this PDF. Save a copy before leaving the preview.").font(.footnote).foregroundStyle(quiet)
+                        Button{stamp=Date();render(true)}label:{Text("Apply signature").primaryButton()}
+                            .disabled(signer.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || signer.count>80 || !strokes.contains{$0.count>3})
+                        Button("Back to preview"){signing=false}
+                    }.padding()
+                }
+            }else if !bytes.isEmpty{
+                PDFPreview(bytes:bytes).id(renderingID)
+                if signed {Text("Save the signed copy now. It won’t be kept in the CRM.").font(.caption).foregroundStyle(peach)}
+                HStack(spacing:14){
+                    Button{if signed{strokes=[];signer="";render(false)}else{signing=true}}label:{
+                        Label(signed ? "Remove":"Sign",systemImage:signed ? "trash":"signature")
+                    }.buttonStyle(.bordered)
+                    ShareLink(item:PDFItem(bytes:bytes,name:kind+"-"+job.number+".pdf"),preview:SharePreview(kind+" · "+job.number)){
+                        Label("Save or share",systemImage:"square.and.arrow.up").font(.subheadline.bold())
+                    }.buttonStyle(.borderedProminent).foregroundStyle(ink)
+                }.padding(.bottom,10)
+            }
+        }.frame(maxWidth:.infinity,maxHeight:.infinity).background(ink)
+        .navigationTitle(kind+" · "+job.number).navigationBarTitleDisplayMode(.inline)
+        .onAppear{if bytes.isEmpty{render(false)}}
+        #if targetEnvironment(simulator)
+        .task {
+            if ProcessInfo.processInfo.arguments.contains("--work"){
+                precondition(PDFDocument(data:bytes)?.pageCount ?? 0 > 0)
+                await readyForCapture("Document")
+            }
+        }
+        #endif
+    }
+}
+private struct JobPDF {
+    let client:Lead
+    let job:Job
+    let kind:String
+    let stamp:Date
+    let signer:String
+    let strokes:[[CGPoint]]
+    func render()->Data {
+        let dark=UIColor(red:0.025,green:0.08,blue:0.1,alpha:1)
+        let green=UIColor(red:0.0,green:0.38,blue:0.25,alpha:1)
+        let page=CGRect(x:0,y:0,width:612,height:792)
+        return UIGraphicsPDFRenderer(bounds:page).pdfData{ctx in
+            var y:CGFloat=0
+            var number=0
+            func line(_ text:String,_ x:CGFloat,_ top:CGFloat,_ size:CGFloat,_ color:UIColor,_ bold:Bool=false){
+                (text as NSString).draw(at:CGPoint(x:x,y:top),withAttributes:[.font:bold ? UIFont.boldSystemFont(ofSize:size):UIFont.systemFont(ofSize:size),.foregroundColor:color])
+            }
+            func newPage(){
+                ctx.beginPage()
+                number += 1
+                dark.setFill();UIRectFill(CGRect(x:0,y:0,width:612,height:85))
+                UIImage(named:"Brand.png")?.draw(in:CGRect(x:34,y:15,width:55,height:55))
+                line(Team.name,98,22,21,.white,true)
+                line(kind.uppercased()+"   /   "+job.number,98,51,11,.white,true)
+                line(Team.stamp(stamp),485,32,12,.white)
+                green.setFill();UIRectFill(CGRect(x:40,y:744,width:532,height:1))
+                line(Letters.shared.website+"    ·    "+(Letters.shared.addresses[job.owner] ?? job.owner),40,755,10,dark)
+                line("Page \(number)",521,755,10,dark)
+                y=109
+            }
+            func block(_ label:String,_ value:String){
+                if value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{return}
+                if y>680{newPage()}
+                line(label.uppercased(),40,y,10,green,true);y+=17
+                let attr:[NSAttributedString.Key:Any]=[.font:UIFont.systemFont(ofSize:13),.foregroundColor:dark]
+                let store=NSTextStorage(string:value,attributes:attr)
+                let layout=NSLayoutManager()
+                let box=NSTextContainer(size:CGSize(width:528,height:CGFloat.greatestFiniteMagnitude))
+                box.lineFragmentPadding=0
+                layout.addTextContainer(box);store.addLayoutManager(layout)
+                let range=layout.glyphRange(for:box)
+                layout.enumerateLineFragments(forGlyphRange:range){rect,used,_,glyphs,_ in
+                    if y+rect.height>724{newPage()}
+                    layout.drawGlyphs(forGlyphRange:glyphs,at:CGPoint(x:40,y:y-rect.minY))
+                    y+=rect.height+3
+                }
+                y+=12
+            }
+            newPage()
+            block(kind=="Invoice" ? "Bill to":"Prepared for",[client.name,client["contact"],client["town"]].filter{!$0.isEmpty}.joined(separator:"  ·  "))
+            block("Service",job.title+"  /  "+job.owner)
+            if let start=job.start {block("Appointment",start.formatted(date:.abbreviated,time:.shortened)+"  "+TimeZone.current.identifier)}
+            block("Scope",job.scope)
+            if kind=="Report" {
+                block("Checklist",job.tasks.enumerated().map{job.checked.contains($0.offset) ? "[Done]  "+$0.element:"[Open]  "+$0.element}.joined(separator:"\n"))
+                block("Findings and work completed",job.findings)
+                block("Next steps",job.next)
+            }else if let total=job.amount, let fee=Job.cents(job.fee) {
+                block("Service fee",Job.money(fee))
+                block("Tax",Job.money(total-fee))
+                block(kind=="Invoice" ? "Total invoiced":"Proposed total",Job.money(total))
+                block("Terms",job.terms)
+                block("Prepared by",Team.name+"\n"+Letters.shared.mailing)
+            }
+            if !strokes.isEmpty {
+                if y>554{newPage()}
+                block("Approval","I have reviewed this \(kind.lowercased()) and approve its contents.\n"+signer+"  ·  "+ISO8601DateFormatter().string(from:stamp))
+                dark.setStroke()
+                for points in strokes {
+                    let path=UIBezierPath()
+                    path.lineWidth=1.6;path.lineCapStyle = .round
+                    for (i,p) in points.enumerated(){
+                        let q=CGPoint(x:40+p.x*265,y:y+p.y*84)
+                        if i==0{path.move(to:q)}else{path.addLine(to:q)}
+                    }
+                    path.stroke()
+                }
+            }
+        }
+    }
+}
+
+private enum LocalReview {
+    static func email(_ input:String)->String? {
+        guard input.utf8.count<=8192 else{return nil}
+        let flat=input.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+            .replacingOccurrences(of:"\\r?\\n[\\t ]+",with:" ",options:.regularExpression)
+        guard flat.hasPrefix("authentication-results:"), !flat.contains("\n"),!flat.contains("\r") else{return nil}
+        var text="",depth=0,quoted=false,escape=false
+        for c in flat {
+            if escape{escape=false;continue}
+            if c=="\\" && (quoted || depth>0){escape=true;continue}
+            if c=="\"" && depth==0{quoted.toggle();continue}
+            if quoted{continue}
+            if c=="("{depth+=1;continue}
+            if c==")"{depth-=1;if depth<0{return nil};continue}
+            if depth==0{text.append(c)}
+        }
+        guard depth==0,!quoted,!escape else{return nil}
+        let parts=text.components(separatedBy:";")
+        guard parts.count>=2,let first=parts.first,!first.dropFirst("authentication-results:".count).trimmingCharacters(in:.whitespaces).isEmpty else{return nil}
+        let names=["spf","dkim","dmarc"]
+        let results=["pass","fail","none","neutral","softfail","temperror","permerror","policy"]
+        var seen=[String:[String]]()
+        for part in parts.dropFirst(){
+            let fields=part.split(separator:"=",maxSplits:1)
+            guard fields.count==2,let status=fields[1].split(whereSeparator:{$0.isWhitespace}).first else{continue}
+            let method=String(fields[0]).trimmingCharacters(in:.whitespaces)
+            if names.contains(method) && results.contains(String(status)){seen[method,default:[]].append(String(status))}
+        }
+        guard !seen.isEmpty else{return nil}
+        return "Reported by the supplied header\n"+names.map{$0.uppercased()+"  ·  "+(seen[$0]?.joined(separator:", ") ?? "not reported")}.joined(separator:"\n")
+    }
+    static func backup(_ last:Date,_ target:Int,now:Date=Date())->String {
+        let hours=now.timeIntervalSince(last)/3600
+        if hours<0{return "Check the backup timestamp."}
+        let age=String(format:"%.1f hours",hours)
+        return "Backup age  ·  "+age+"\nTarget  ·  \(target) hours\n"+(hours>Double(target) ? "Outside the agreed interval. Contact the backup owner.":"Within the agreed interval.")+"\nRestore not verified."
+    }
+    static func plan(_ start:Date)->String {
+        let items=[(0,"Record the request, impact and decision maker."),(4,"Confirm the response owner and next client update."),(24,"Review operational impact and outstanding decisions."),(48,"Review recovery status and outstanding client needs."),(72,"Record decisions, remaining work and next review.")]
+        return items.map{h,s in start.addingTimeInterval(Double(h)*3600).formatted(date:.abbreviated,time:.shortened)+"  ·  "+TimeZone.current.identifier+"\n"+s}.joined(separator:"\n\n")
+    }
+}
+private struct FieldTools:View {
+    @State private var tool=0
+    @State private var header=""
+    @State private var result=""
+    @State private var invalid=false
+    @State private var backup=Date().addingTimeInterval(-86400)
+    @State private var target=24
+    @State private var incident=Date()
+    var body:some View {
+        VStack(alignment:.leading,spacing:15){
+            Label("Runs on this iPhone",systemImage:"iphone").eyebrow()
+            Picker("Tool",selection:$tool){Text("Email").tag(0);Text("Backup").tag(1);Text("Incident").tag(2)}.pickerStyle(.segmented)
+            if tool==0 {email}
+            else if tool==1 {
+                Text("Backup timing").font(.title2.bold())
+                Text("Use the last successful backup time from the client’s records.").foregroundStyle(quiet)
+                DatePicker("Last success",selection:$backup,in:...Date()).datePickerStyle(.compact)
+                Stepper("Target · \(target) hours",value:$target,in:1...720)
+                Button{result=LocalReview.backup(backup,target)}label:{Text("Check timing").primaryButton()}
+            }else{
+                Text("72-hour response plan").font(.title2.bold())
+                Text("Set internal check-ins with the client. Adjust the schedule for each situation.").foregroundStyle(quiet)
+                DatePicker("Start",selection:$incident)
+                Button{result=LocalReview.plan(incident)}label:{Text("Build timeline").primaryButton()}
+            }
+            if !result.isEmpty {
+                Divider()
+                Text(result).font(.subheadline).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                Button{
+                    UIPasteboard.general.setItems([["public.utf8-plain-text":result]],options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(300)])
+                }label:{Label("Copy summary for job notes",systemImage:"doc.on.doc").foregroundStyle(sea)}
+            }
+        }.card()
+        .onChange(of:tool){_ in result="";header="";invalid=false}
+        .onChange(of:backup){_ in result=""}.onChange(of:target){_ in result=""}.onChange(of:incident){_ in result=""}
+        .onDisappear{header="";result="";invalid=false}
+    }
+    private var email:some View {
+        Group {
+            Text("Email authentication").font(.title2.bold())
+            Text("Paste one Authentication-Results header from a trusted receiving mail service. Leave out the message body.").foregroundStyle(quiet)
+            TextField("Authentication-Results: …",text:$header,axis:.vertical).lineLimit(3...6).font(.callout.monospaced())
+                .autocorrectionDisabled().textInputAutocapitalization(.never).padding(12).background(ink,in:RoundedRectangle(cornerRadius:12))
+                .onChange(of:header){_ in invalid=false;result=""}
+            Button{
+                let summary=LocalReview.email(header)
+                invalid=summary==nil;result=summary ?? ""
+            }label:{Text("Read reported results").primaryButton()}
+            if invalid {Text("Paste a single header with an SPF, DKIM or DMARC result, up to 8 KB.").foregroundStyle(peach)}
+            Text("A header can be forged. This does not verify the sender or prove a message is safe. The raw header is never added to your CRM.").font(.footnote).foregroundStyle(quiet)
+            if !header.isEmpty {Button("Clear header"){header=""}.foregroundStyle(sea)}
+        }
+    }
+}
+#if targetEnvironment(simulator)
+private func testWork(_ client:Lead)->Lead {
+    var job=Job(owner:Team.owners[0])
+    job.start=Date().addingTimeInterval(5400)
+    job.state="In progress";job.checked=[0];job.scope="Review the team’s access process."
+    job.fee="123.45";job.tax="7,12"
+    precondition(job.amount==13057 && Job.cents("1.005")==nil && Job.cents("-5")==nil)
+    let updated=try! client.updating(job)
+    precondition(updated.jobs==[job])
+    let removed=try! updated.updating(job,remove:true)
+    precondition(removed.jobs==[])
+    precondition(LocalReview.email("Authentication-Results: mx.example; spf=fail (dkim=pass); dmarc=fail")?.contains("DKIM  ·  not reported")==true)
+    precondition(LocalReview.email("Authentication-Results: mx.example; spf=fail\nFrom: example")==nil)
+    precondition(LocalReview.backup(Date().addingTimeInterval(-36000),1).contains("Outside"))
+    precondition(LocalReview.plan(Date()).contains("recovery"))
+    job.findings=String(repeating:"Test document line. \n",count:100)
+    for kind in ["Report","Invoice","Proposal"]{
+        let data=JobPDF(client:client,job:job,kind:kind,stamp:Date(),signer:"Example",strokes:[[.zero,CGPoint(x:1,y:1)]]).render()
+        let doc=PDFDocument(data:data)!
+        precondition(doc.pageCount >= (kind=="Report" ? 2:1))
+        precondition(doc.string?.contains("Example")==true)
+        if kind != "Report"{precondition(doc.string?.contains("130.57")==true)}
+    }
+    return updated
+}
+#endif
+
+private extension Lead {
+    func summaryForConflict(_ key:String)->String {
+        guard key=="jobs",let list=jobs else{return self[key].isEmpty ? "—":self[key]}
+        if list.isEmpty{return "No jobs"}
+        return list.map{j in
+            [j.title,j.state,j.owner,j.when,j.scope,j.findings,j.next,j.fee,j.tax,j.terms,j.checked.map{String($0+1)}.joined(separator:",")].filter{!$0.isEmpty}.joined(separator:" · ")
+        }.joined(separator:"\n")
+    }
+}

@@ -21,8 +21,8 @@ metadata = {
     'CFBundleDisplayName': 'Live Leads',
     'CFBundlePackageType': 'APPL',
     'CFBundleInfoDictionaryVersion': '6.0',
-    'CFBundleVersion': '5',
-    'CFBundleShortVersionString': '2.1',
+    'CFBundleVersion': '7',
+    'CFBundleShortVersionString': '3.0',
     'MinimumOSVersion': '16.0',
     'CFBundleSupportedPlatforms': [platform],
     'UIDeviceFamily': [1],
@@ -74,6 +74,8 @@ capture() {
     xcrun simctl io "$device" screenshot "output/Missing-$name.png"
     exit 1
 }
+xcrun simctl launch --terminate-running-process "$device" "$bundle" --demo 3 --work
+for screen in Jobs Tools Job Document; do capture "$screen"; done
 xcrun simctl launch --terminate-running-process "$device" "$bundle" --demo 4 --tour
 for screen in Settings Templates Recipient English French; do capture "$screen"; done
 xcrun simctl launch --terminate-running-process "$device" "$bundle" --demo 1 --edit
